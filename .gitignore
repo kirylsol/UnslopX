@@ -1,0 +1,11 @@
+node_modules
+.output
+.wxt
+.DS_Store
+*.log
+.env*
+coverage/
+*.pem
+*.key
+*.crx
+unslop-wrong-calls*.json

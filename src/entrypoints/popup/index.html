@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Unslop</title>
+    <link rel="stylesheet" href="../../lib/ui.css" />
+    <style>
+      body {
+        width: 280px;
+        padding: 14px 16px;
+        display: grid;
+        gap: 12px;
+      }
+      #filters {
+        border-block: 1px solid var(--line);
+        padding-block: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="master"></div>
+    <p id="problem" class="error" role="alert" hidden></p>
+    <div class="segmented" role="radiogroup" aria-label="What to do with filtered tweets">
+      <label><input type="radio" name="mode" value="dim" />Dim</label>
+      <label><input type="radio" name="mode" value="hide" />Hide</label>
+    </div>
+    <div id="filters"></div>
+    <div class="row">
+      <span id="stats" class="muted"></span>
+      <button id="options" class="link" type="button">Settings</button>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

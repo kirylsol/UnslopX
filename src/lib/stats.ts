@@ -1,0 +1,34 @@
+import { browser } from 'wxt/browser';
+import type { Stats } from './types';
+
+/** Today's tweets: id → was it filtered. Kept by id so reloads and second tabs don't count twice. */
+interface Day {
+  date: string;
+  tweets: Record<string, boolean>;
+}
+
+const today = () => new Date().toLocaleDateString('en-CA');
+
+async function readDay(): Promise<Day> {
+  const { day } = (await browser.storage.local.get('day')) as { day?: Day };
+  return day?.date === today() ? day : { date: today(), tweets: {} };
+}
+
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Writes run one at a time so tabs can't overwrite each other. */
+export function recordSeen(tweets: Record<string, boolean>): Promise<unknown> {
+  queue = queue
+    .catch(() => {})
+    .then(async () => {
+      const day = await readDay();
+      await browser.storage.local.set({ day: { ...day, tweets: { ...day.tweets, ...tweets } } });
+    });
+  return queue;
+}
+
+export async function getStats(): Promise<Stats> {
+  const { date, tweets } = await readDay();
+  const all = Object.values(tweets);
+  return { date, seen: all.length, filtered: all.filter(Boolean).length };
+}

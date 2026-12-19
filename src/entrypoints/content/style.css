@@ -1,0 +1,67 @@
+[data-unslop] {
+  position: relative;
+}
+
+/* Waiting for a score in Hide mode */
+[data-unslop='blur'] > * {
+  filter: blur(6px);
+}
+
+[data-unslop='dim'] {
+  cursor: pointer;
+}
+[data-unslop='dim'] > :not(.unslop-badge) {
+  opacity: 0.3;
+}
+
+/* Room for the badge. X's classic layout (<article>) has its own spacing inside, so it needs less. */
+[data-unslop='dim'],
+[data-unslop='shown'] {
+  padding-top: 34px !important;
+}
+article[data-unslop='dim'],
+article[data-unslop='shown'] {
+  padding-top: 24px !important;
+}
+[data-unslop='dim'] > .unslop-badge,
+[data-unslop='shown'] > .unslop-badge {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+}
+
+[data-unslop='bar'] {
+  padding: 4px 16px !important;
+}
+[data-unslop='bar'] > :not(.unslop-badge),
+[data-unslop='gone'] {
+  display: none !important;
+}
+
+.unslop-badge {
+  display: flex;
+  gap: 6px;
+  z-index: 1;
+  font: 500 12px/18px system-ui, sans-serif;
+}
+.unslop-badge button {
+  all: unset;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border-radius: 9px;
+  /* Reads on X's light, dim and dark themes */
+  color: rgb(113 118 123);
+  background: rgb(113 118 123 / 0.16);
+  cursor: pointer;
+}
+.unslop-badge button:hover {
+  background: rgb(113 118 123 / 0.3);
+}
+.unslop-badge button:focus-visible {
+  outline: 2px solid rgb(29 155 240);
+}
+[data-unslop='bar'] .unslop-badge button:first-child {
+  flex: 1;
+  background: none;
+  padding-left: 0;
+}

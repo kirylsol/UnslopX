@@ -1,0 +1,143 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #15181c);
+  --text: light-dark(#14171a, #e7e9ea);
+  --muted: light-dark(#5b6670, #8b98a5);
+  --line: light-dark(#e1e6ea, #2f3439);
+  --field: light-dark(#f5f7f8, #1e2226);
+  --accent: light-dark(#0b7a5c, #3ecf9f);
+  --error: light-dark(#b3261e, #ff8a80);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+h1 {
+  margin: 0;
+  font-size: 18px;
+}
+h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+p {
+  margin: 0;
+}
+a {
+  color: var(--accent);
+}
+.muted {
+  color: var(--muted);
+}
+.error {
+  color: var(--error);
+}
+.ok {
+  color: var(--accent);
+}
+[hidden] {
+  display: none !important;
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+}
+.switch {
+  appearance: none;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: light-dark(#c3cad0, #4a5259);
+  cursor: pointer;
+}
+.switch::after {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 2px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.12s;
+}
+.switch:checked {
+  background: var(--accent);
+}
+.switch:checked::after {
+  transform: translateX(14px);
+}
+input:not([type='checkbox'], [type='radio']),
+select,
+textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+}
+textarea {
+  resize: vertical;
+  field-sizing: content;
+  min-height: 60px;
+}
+button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.segmented {
+  display: flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--field);
+}
+.segmented label {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  padding: 4px 14px;
+  border-radius: 7px;
+  text-align: center;
+  cursor: pointer;
+}
+.segmented label:has(:checked) {
+  background: light-dark(#fff, #333a41);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+}
+.segmented label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}

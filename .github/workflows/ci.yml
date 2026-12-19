@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run zip
+      - name: Verify notices and test the packaged extension
+        run: |
+          unzip -q .output/unslop-*-chrome.zip -d .output/release
+          cmp LICENSE .output/release/LICENSE.txt
+          grep -Fq 'Apache License' .output/release/THIRD-PARTY-NOTICES.txt
+          grep -Fq 'Standard Webhooks' .output/release/THIRD-PARTY-NOTICES.txt
+          EXTENSION_DIR=.output/release node scripts/smoke.mjs

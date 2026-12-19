@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Unslop settings</title>
+    <meta name="manifest.open_in_tab" content="true" />
+    <link rel="stylesheet" href="../../lib/ui.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Unslop settings</h1>
+
+      <section>
+        <h2>Model</h2>
+        <p id="active-model"></p>
+        <p class="muted">
+          Connect and test sends a sample tweet and your active filters. A successful test saves the connection and
+          switches your feed to it. Until then, the current connection stays active.
+        </p>
+        <fieldset id="connection">
+          <div class="segmented" role="radiogroup" aria-label="Model backend">
+            <label><input type="radio" name="backend" value="anthropic" />Anthropic</label>
+            <label><input type="radio" name="backend" value="jev" />Jev</label>
+            <label><input type="radio" name="backend" value="openai" />OpenAI-compatible</label>
+            <label><input type="radio" name="backend" value="chrome" />On-device</label>
+          </div>
+
+          <div data-backend="anthropic" class="fields">
+            <label
+              >API key <input id="anthropic-key" type="password" autocomplete="off" placeholder="sk-ant-…"
+            /></label>
+            <label>Model <input id="anthropic-model" spellcheck="false" /></label>
+            <p class="muted">
+              Create a key in the
+              <a href="https://platform.claude.com/settings/keys" target="_blank">Claude Console</a>. It is stored only
+              in this browser.
+            </p>
+          </div>
+          <div data-backend="jev" class="fields">
+            <label>API key <input id="jev-key" type="password" autocomplete="off" /></label>
+            <label>Model <input id="jev-model" spellcheck="false" /></label>
+            <p class="muted">
+              Create a key in the <a href="https://console.typesafe.ai/keys" target="_blank">TypeSafe Console</a>. It is
+              stored only in this browser.
+            </p>
+          </div>
+          <div data-backend="openai" class="fields">
+            <label>Endpoint URL <input id="openai-url" type="url" spellcheck="false" /></label>
+            <label
+              >Model <input id="openai-model" spellcheck="false" placeholder="Model name, as your provider writes it"
+            /></label>
+            <label
+              >API key
+              <input id="openai-key" type="password" autocomplete="off" placeholder="Not needed for local models"
+            /></label>
+            <p class="muted">
+              Use HTTPS or a loopback address. Changing the host or port clears the key. For Ollama, start it with
+              <code id="ollama-origin"></code>.
+            </p>
+          </div>
+          <div data-backend="chrome" class="fields">
+            <p class="muted">
+              Uses Gemini Nano, built into Chrome. Free and private, but weaker on subtle filters. Needs about 22 GB of
+              free disk space and a capable computer.
+            </p>
+            <div class="actions">
+              <span id="chrome-status"></span>
+              <button id="chrome-download" type="button" hidden>Download model</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="test" type="button">Connect and test</button>
+            <button id="forget" class="link" type="button">Forget connection</button>
+          </div>
+        </fieldset>
+        <p id="test-result" role="status"></p>
+      </section>
+
+      <section>
+        <h2>Filters</h2>
+        <p class="muted">Describe what you don’t want to see. Higher strictness filters more tweets.</p>
+        <div id="filters"></div>
+        <div class="actions"><button id="add-filter" type="button">Add filter</button></div>
+      </section>
+
+      <section>
+        <h2>Display</h2>
+        <div id="display"></div>
+      </section>
+
+      <section>
+        <h2>Always show</h2>
+        <label class="muted" for="allowlist">Accounts that are never filtered, one per line.</label>
+        <textarea id="allowlist" spellcheck="false" placeholder="@handle"></textarea>
+      </section>
+
+      <section>
+        <h2>Wrong calls</h2>
+        <p class="muted">Tweets you marked “Wrong”. Use them to improve your filter descriptions.</p>
+        <ul id="misfires"></ul>
+        <div class="actions">
+          <button id="export-misfires" type="button">Export JSON</button>
+          <button id="clear-misfires" type="button">Clear</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
