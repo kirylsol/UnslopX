@@ -6,22 +6,27 @@ Unslop is a Chrome extension that cleans up your X home feed and the replies on 
 
 Start with the built-in filters for engagement bait, doom, nothingburgers and rage politics, or write your own. Unslop can also filter promoted posts without a model. It never mutes accounts, blocks people or changes your X settings.
 
-| Dim | Hide | Hide and highlight |
+| Dim | Highlight | Hide and highlight |
 | --- | --- | --- |
-| ![Dimmed posts with filter names and scores](docs/dim.png) | ![Filtered posts collapsed into narrow bars](docs/hide.png) | ![Useful posts marked in green, with filtered posts collapsed into narrow bars](docs/highlight.png) |
+| ![A faded post labelled Slop with its score, above a normal post](docs/dim.png) | ![A useful post marked in green and labelled Makes my life better](docs/highlight.png) | ![A post marked in green, above three filtered posts collapsed into narrow bars](docs/hide.png) |
 
-*Chrome screenshots of a synthetic feed, scored by a local test server.*
+*Screenshots of a real X feed, with most names and profile pictures covered.*
 
 ## Install
 
-Use desktop Chrome 138 or later.
+You need Chrome 138 or later on a computer. No coding is required.
 
-1. Extract the Chrome release ZIP into a folder you'll keep. To build from source instead, use Node.js 24 and run `npm ci` followed by `npm run build`. The extension will be in `.output/chrome-mv3`.
-2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
-3. On the settings page, choose a model and click **Connect and test**. This sends a sample tweet and your active filters. A successful test saves the connection and activates it. Until then, the previous connection stays active.
-4. Open or reload [your X home feed](https://x.com/home). Use the toolbar popup to pause filtering, toggle filters or switch between Off, Dim and Hide, and turn on Highlight.
+1. Download `unslop-…-chrome.zip` from the [latest release](https://github.com/kirylsol/UnslopX/releases/latest) and unzip it. Keep the folder, because Chrome runs the extension from there.
+2. Open `chrome://extensions` and turn on **Developer mode** in the top right corner.
+3. Click **Load unpacked** and select the unzipped folder, the one that contains `manifest.json`. The Unslop settings open.
+4. Choose a model, enter its details and click **Connect and test**. This sends a sample tweet and your active filters. Your feed uses the model only after a successful test.
+5. Open or reload [your X home feed](https://x.com/home).
 
-Upgrading from a pre-release build? Reconnect any OpenAI-compatible endpoint and re-enter its key. Older settings didn't associate the key with a confirmed origin.
+To see the controls, click the puzzle icon in Chrome's toolbar and pin Unslop. Its popup pauses filtering, turns filters on and off, switches between Off, Dim and Hide, and turns on Highlight.
+
+**To update**, download the new ZIP, replace the contents of the same folder, then click the reload icon on the Unslop card in `chrome://extensions`. Chrome doesn't update it for you. If you use a different folder, Chrome treats it as a new extension and you lose your settings.
+
+To build from source, see [Development](#development).
 
 ## Choose a model
 
@@ -79,6 +84,8 @@ npm test           # unit tests
 npm run smoke      # temporary Chrome profile with synthetic data
 npm run zip        # build the extension and package licenses
 ```
+
+`npm run build` puts the extension in `.output/chrome-mv3`. Load that folder in `chrome://extensions`.
 
 [Contributing](CONTRIBUTING.md) covers tests and fixtures. See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
