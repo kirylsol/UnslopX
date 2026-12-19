@@ -16,18 +16,32 @@
 
 /* Room for the badge. X's classic layout (<article>) has its own spacing inside, so it needs less. */
 [data-unslop='dim'],
-[data-unslop='shown'] {
+[data-unslop='shown'],
+[data-unslop='highlight'] {
   padding-top: 34px !important;
 }
 article[data-unslop='dim'],
-article[data-unslop='shown'] {
+article[data-unslop='shown'],
+article[data-unslop='highlight'] {
   padding-top: 24px !important;
 }
 [data-unslop='dim'] > .unslop-badge,
-[data-unslop='shown'] > .unslop-badge {
+[data-unslop='shown'] > .unslop-badge,
+[data-unslop='highlight'] > .unslop-badge {
   position: absolute;
   top: 8px;
   left: 16px;
+}
+
+[data-unslop='highlight'] {
+  background-color: rgb(0 186 124 / 0.1) !important;
+  box-shadow: inset 4px 0 rgb(0 186 124) !important;
+}
+.unslop-badge span {
+  padding: 0 8px;
+  border-radius: 9px;
+  color: #fff;
+  background: rgb(0 120 80);
 }
 
 [data-unslop='bar'] {

@@ -2,7 +2,8 @@ import { browser } from 'wxt/browser';
 import { endpoint } from './endpoint';
 
 export type Strictness = 'low' | 'medium' | 'high';
-export type Mode = 'dim' | 'hide';
+/** What happens to tweets that match a filter. */
+export type Mode = 'off' | 'dim' | 'hide';
 
 export interface Filter {
   id: string;
@@ -21,6 +22,10 @@ export interface Settings {
   /** Promoted tweets are detected from the page, so this filter needs no model. */
   hidePromoted: boolean;
   filters: Filter[];
+  /** Mark tweets that match a highlight. Works alongside any mode. */
+  highlight: boolean;
+  /** Like filters, but for tweets worth reading. */
+  highlights: Filter[];
   /** Lowercase handles without the @. */
   allowlist: string[];
   /** Rotated only when a connection is confirmed. Never send credentials to the feed. */
@@ -33,6 +38,8 @@ export interface Settings {
 
 /** A tweet is filtered when any score reaches the threshold for that filter. */
 export const THRESHOLDS: Record<Strictness, number> = { low: 0.8, medium: 0.6, high: 0.4 };
+/** For highlights, stricter means pickier. */
+export const HIGHLIGHT_THRESHOLDS: Record<Strictness, number> = { low: 0.6, medium: 0.75, high: 0.9 };
 
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
@@ -73,6 +80,25 @@ export const DEFAULT_SETTINGS: Settings = {
       strictness: 'medium',
     },
   ],
+  highlight: false,
+  highlights: [
+    {
+      id: 'h_learn',
+      name: 'Learn something new',
+      description:
+        'Teaches me something: a fact, idea, explanation, technique or first-hand experience, with enough detail to learn from the tweet itself. Headlines, teasers and bare opinions do not count.',
+      enabled: true,
+      strictness: 'medium',
+    },
+    {
+      id: 'h_better',
+      name: 'Makes my life better',
+      description:
+        'Something I can act on: concrete advice, a useful tool or resource, or an opportunity that could improve my work, health, money or relationships. Generic motivation, vague tips and self-promotion do not count.',
+      enabled: true,
+      strictness: 'medium',
+    },
+  ],
   allowlist: [],
   backend: 'anthropic',
   anthropic: { apiKey: '', model: 'claude-haiku-5-5' },
@@ -82,17 +108,29 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export async function getSettings(): Promise<Settings> {
   const { settings } = await browser.storage.local.get('settings');
-  return { ...DEFAULT_SETTINGS, ...(settings as Partial<Settings> | undefined) };
+  const stored = settings as Partial<Settings> | undefined;
+  // Early builds had Highlight as a mode of its own.
+  if ((stored?.mode as string) === 'highlight') return { ...DEFAULT_SETTINGS, ...stored, mode: 'off', highlight: true };
+  return { ...DEFAULT_SETTINGS, ...stored };
 }
 
-export async function updateSettings(patch: Partial<Settings>): Promise<Settings> {
-  const settings = { ...(await getSettings()), ...patch };
-  await browser.storage.local.set({ settings });
-  return settings;
-}
+/** The lock covers every extension page, so the popup and the settings page can't overwrite each other. */
+export const updateSettings = (patch: (s: Settings) => Partial<Settings>): Promise<Settings> =>
+  navigator.locks.request('settings', async () => {
+    const current = await getSettings();
+    const settings = { ...current, ...patch(current) };
+    await browser.storage.local.set({ settings });
+    return settings;
+  });
 
-/** Filters that need a model call. */
-export const activeFilters = (s: Settings): Filter[] => s.filters.filter((f) => f.enabled && f.description.trim());
+export type ActiveFilter = Filter & { highlight?: boolean };
+
+/** Filters and highlights that need a model call. One request scores both. */
+export const activeFilters = (s: Settings): ActiveFilter[] =>
+  [
+    ...(s.mode === 'off' ? [] : s.filters),
+    ...(s.highlight ? s.highlights.map((f) => ({ ...f, highlight: true })) : []),
+  ].filter((f) => f.enabled && f.description.trim());
 
 /** Explains what is missing before tweets can be scored, or null when ready. */
 export function setupProblem(s: Settings): string | null {
@@ -137,7 +175,7 @@ export async function feedSettings(s: Settings) {
     showBar: s.showBar,
     hidePromoted: s.hidePromoted,
     allowlist: s.allowlist,
-    filters: filters.map(({ id, name, strictness }) => ({ id, name, strictness })),
+    filters: filters.map(({ id, name, strictness, highlight = false }) => ({ id, name, strictness, highlight })),
     ready: !setupProblem(s),
     revision: Array.from(new Uint8Array(digest)).join('.'),
   };

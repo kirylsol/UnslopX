@@ -1,16 +1,16 @@
 # Unslop
 
-Unslop is a Chrome extension that dims or hides posts on your X home feed. Describe what you'd like to skip in plain English, for example:
+Unslop is a Chrome extension that cleans up your X home feed and the replies on posts you open. It can dim or hide what you don't want to see, highlight what is worth reading, or do both at once. Describe what you'd like to skip in plain English, for example:
 
 > Tweets that hype an AI product without saying what it does or showing how it works.
 
 Start with the built-in filters for engagement bait, doom, nothingburgers and rage politics, or write your own. Unslop can also filter promoted posts without a model. It never mutes accounts, blocks people or changes your X settings.
 
-| Dim | Hide |
-| --- | --- |
-| ![Dimmed posts with filter names and scores](docs/dim.png) | ![Filtered posts collapsed into narrow bars](docs/hide.png) |
+| Dim | Hide | Hide and highlight |
+| --- | --- | --- |
+| ![Dimmed posts with filter names and scores](docs/dim.png) | ![Filtered posts collapsed into narrow bars](docs/hide.png) | ![Useful posts marked in green, with filtered posts collapsed into narrow bars](docs/highlight.png) |
 
-*Chrome screenshots of the same synthetic feed, scored by a local test server.*
+*Chrome screenshots of a synthetic feed, scored by a local test server.*
 
 ## Install
 
@@ -19,7 +19,7 @@ Use desktop Chrome 138 or later.
 1. Extract the Chrome release ZIP into a folder you'll keep. To build from source instead, use Node.js 24 and run `npm ci` followed by `npm run build`. The extension will be in `.output/chrome-mv3`.
 2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
 3. On the settings page, choose a model and click **Connect and test**. This sends a sample tweet and your active filters. A successful test saves the connection and activates it. Until then, the previous connection stays active.
-4. Open or reload [your X home feed](https://x.com/home). Use the toolbar popup to pause filtering, toggle filters or switch between Dim and Hide.
+4. Open or reload [your X home feed](https://x.com/home). Use the toolbar popup to pause filtering, toggle filters or switch between Off, Dim and Hide, and turn on Highlight.
 
 Upgrading from a pre-release build? Reconnect any OpenAI-compatible endpoint and re-enter its key. Older settings didn't associate the key with a confirmed origin.
 
@@ -46,17 +46,19 @@ Cloud providers may charge for tests, retries and scoring. Set a spending limit 
 
 - **Dim** fades matching posts and labels them with the filter name and score. Click a faded post to reveal it.
 - **Hide** collapses matches to a clickable bar. You can turn the bar off in settings to remove matches completely.
-- **Strictness** controls the minimum score to match. Low uses 0.8, medium uses 0.6 and high uses 0.4.
-- **Wrong** restores a post and adds it to **Wrong calls**. Review those examples to refine your descriptions. Clearing the list lets those posts be filtered again.
-- **Always show** exempts the listed handles from filtering and scoring when the author can be identified.
+- **Off** filters nothing, not even promoted posts. Use it with Highlight to see everything with the best posts marked.
+- **Highlight the best** marks posts that match your **Highlights**, a separate list that starts with "Learn something new" and "Makes my life better". It works alongside Off, Dim or Hide, and one request scores both lists. A post that matches a filter and a highlight stays visible and is highlighted. Promoted posts are never highlighted.
+- **Strictness** controls the minimum score to match. For filters, low uses 0.8, medium uses 0.6 and high uses 0.4, so higher strictness filters more. For highlights, low uses 0.6, medium uses 0.75 and high uses 0.9, so higher strictness highlights less.
+- **Wrong** restores a post, or removes its highlight, and adds it to **Wrong calls**. Review those examples to refine your descriptions. Clearing the list lets those posts be filtered or highlighted again.
+- **Always show** exempts the listed handles from filtering when the author can be identified. They can still be highlighted, and are scored only for that.
 
 ## Privacy and permissions
 
-Unslop has no server or telemetry. Its content script runs on `x.com` so it can follow navigation into and out of `/home`. It scores posts on the home feed only. It reads text and image descriptions, without downloading media for analysis.
+Unslop has no server or telemetry. Its content script runs on `x.com` so it can follow navigation between pages. It scores posts on the home feed, and replies when you open a post. It never filters the opened post, the posts above it or its author's own replies. Other pages, such as profiles and search, are left alone. It reads text and image descriptions, without downloading media for analysis.
 
-With a remote model, your provider receives active filter names and descriptions, author handles, tweet text, quoted text and available image descriptions. This can include private posts you can see. Check the provider's data policy before connecting. On-device scoring runs in Chrome. If you use a local server, its own configuration determines whether it forwards requests.
+With a remote model, your provider receives the active filter and highlight names and descriptions, author handles, tweet text, quoted text and available image descriptions. For replies, it also receives the text of the opened post. This can include private posts you can see. Check the provider's data policy before connecting. On-device scoring runs in Chrome. If you use a local server, its own configuration determines whether it forwards requests.
 
-Chrome grants host access for Anthropic and Jev. Custom endpoints request site access when you connect. The extension stores settings and keys in local Chrome extension storage restricted to trusted extension contexts. Keys are not encrypted by Unslop. **Forget connection** removes the selected provider's saved settings. Revoke keys at the provider if needed.
+Chrome grants host access for Anthropic and Jev. Custom endpoints request site access when you connect. The extension stores settings and keys in local Chrome extension storage restricted to trusted extension contexts. Keys are not encrypted by Unslop. **Forget connection** removes the selected provider's saved settings and, for a custom endpoint, its site access. Revoke keys at the provider if needed.
 
 Scores expire after seven days and stale entries are cleaned up at browser startup. The popup counts unique tweet IDs for the current day. Up to 500 posts marked **Wrong** are kept locally until cleared or displaced. Exported JSON contains tweet text and handles. Keep it private.
 
@@ -64,7 +66,7 @@ Scores expire after seven days and stale entries are cleaned up at browser start
 
 X can change its page structure. The model may miss posts or make mistakes. Hide mode blurs posts for up to eight seconds while waiting. Unscored posts remain visible. Check the popup for errors.
 
-Transient failures and partially scored batches can retry missing posts twice per tab, after 30 and 60 seconds. An empty result or permanent error stops automatic retries for those posts. Reloading the tab or changing the scoring configuration starts a new attempt. Pausing clears queued work. Requests already sent cannot be recalled.
+Transient failures and partially scored batches can retry missing posts twice per tab, after 30 and 60 seconds. A permanent error or a reply with no usable scores stops automatic retries for those posts. Reloading the tab or changing the scoring configuration starts a new attempt. Pausing clears queued work. Requests already sent cannot be recalled.
 
 ## Development
 

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { score } from '../src/lib/backends';
-import { cacheKey } from '../src/lib/cache';
+import { cacheKey, readCache } from '../src/lib/cache';
 import { endpoint } from '../src/lib/endpoint';
 import { isTransient, nextRetry, ProviderError } from '../src/lib/retry';
 import { DEFAULT_SETTINGS, feedSettings, setupProblem, type Settings } from '../src/lib/settings';
@@ -121,4 +121,32 @@ test('on-device scoring closes the session and never calls fetch', async () => {
   await expect(score([tweet], [filter], { ...settings, backend: 'chrome' })).resolves.toEqual({ '42': { slop: 0.8 } });
   expect(destroy).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('on-device scoring keeps finished groups when a later one fails, and allows a retry', async () => {
+  let call = 0;
+  const destroy = vi.fn();
+  const prompt = vi.fn(async (_input: string, _options: { signal?: AbortSignal }) => {
+    if (++call === 2) throw new DOMException('The model process crashed', 'UnknownError');
+    return '{"1":{"slop":0.8},"2":{},"3":{}}';
+  });
+  vi.stubGlobal('LanguageModel', { availability: async () => 'available', create: async () => ({ prompt, destroy }) });
+  const tweets = Array.from({ length: 7 }, (_, i) => ({ ...tweet, id: String(i) }));
+  const error = await score(tweets, [filter], { ...settings, backend: 'chrome' }).catch((e) => e);
+  expect(Object.keys(error.scores)).toEqual(['0', '1', '2', '6']);
+  expect(isTransient(error.failure)).toBe(true);
+  expect(destroy).toHaveBeenCalledTimes(3);
+  expect(prompt.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal);
+});
+
+test('opens the score cache again after a failure', async () => {
+  const open = vi.fn(() => {
+    const req = { error: new Error('disk error'), onerror: () => {} };
+    queueMicrotask(() => req.onerror());
+    return req;
+  });
+  vi.stubGlobal('indexedDB', { open });
+  await expect(readCache(['1'], [filter], settings)).rejects.toThrow('disk error');
+  await expect(readCache(['1'], [filter], settings)).rejects.toThrow('disk error');
+  expect(open).toHaveBeenCalledTimes(2);
 });

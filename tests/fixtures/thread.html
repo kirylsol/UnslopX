@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- An invented tweet opened at /alice/status/4002, with the tweet it replies to and its replies. -->
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Post / X</title></head>
+  <body>
+    <main>
+      <div data-testid="cellInnerDiv">
+        <article data-testid="tweet" class="post" id="parent">
+          <div data-testid="User-Name"><a href="/erin"><b>erin</b></a><a href="/erin">@erin</a></div>
+          <div data-testid="tweetText"><span>The tweet above. Agree?</span></div>
+          <a href="/erin/status/4001"><time>2h</time></a>
+        </article>
+      </div>
+      <div data-testid="cellInnerDiv">
+        <article data-testid="tweet" class="post" id="opened">
+          <div data-testid="User-Name"><a href="/alice"><b>alice</b></a><a href="/alice">@alice</a></div>
+          <div data-testid="tweetText"><span>Huge news. Agree?</span></div>
+          <div role="link" class="quote">
+            <div data-testid="User-Name"><b>Bob</b>@bob <time>1d</time></div>
+            <div data-testid="tweetPhoto"><a href="/bob/status/2999/photo/1"><img alt="Image" width="0"></a></div>
+          </div>
+          <a href="/alice/status/4002"><time>2h</time></a>
+        </article>
+      </div>
+      <div data-testid="cellInnerDiv">
+        <article data-testid="tweet" class="post" id="own-reply">
+          <div data-testid="User-Name"><a href="/alice"><b>alice</b></a><a href="/alice">@alice</a></div>
+          <div data-testid="tweetText"><span>More in this thread. Agree?</span></div>
+          <a href="/alice/status/4003"><time>2h</time></a>
+        </article>
+      </div>
+      <div data-testid="cellInnerDiv">
+        <article data-testid="tweet" class="post" id="bait-reply">
+          <div data-testid="User-Name"><a href="/growthguru"><b>growthguru</b></a><a href="/growthguru">@growthguru</a></div>
+          <div data-testid="tweetText"><span>So true. Agree?</span></div>
+          <a href="/growthguru/status/4004"><time>2h</time></a>
+        </article>
+      </div>
+      <div data-testid="cellInnerDiv">
+        <article data-testid="tweet" class="post" id="good-reply">
+          <div data-testid="User-Name"><a href="/carol"><b>carol</b></a><a href="/carol">@carol</a></div>
+          <div data-testid="tweetText"><span>The second chart has the wrong unit.</span></div>
+          <a href="/carol/status/4005"><time>2h</time></a>
+        </article>
+      </div>
+      <div data-testid="cellInnerDiv">
+        <div data-testid="placementTracking">
+          <article data-testid="tweet" class="post" id="reply-ad">
+            <div data-testid="User-Name"><a href="/somebrand"><b>Some Brand</b></a> <span>Ad</span></div>
+            <div data-testid="tweetText"><span>Buy our mattress.</span></div>
+          </article>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

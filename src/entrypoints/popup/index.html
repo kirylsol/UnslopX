@@ -11,7 +11,7 @@
         display: grid;
         gap: 12px;
       }
-      #filters {
+      .list {
         border-block: 1px solid var(--line);
         padding-block: 6px;
       }
@@ -21,10 +21,13 @@
     <div id="master"></div>
     <p id="problem" class="error" role="alert" hidden></p>
     <div class="segmented" role="radiogroup" aria-label="What to do with filtered tweets">
+      <label><input type="radio" name="mode" value="off" />Off</label>
       <label><input type="radio" name="mode" value="dim" />Dim</label>
       <label><input type="radio" name="mode" value="hide" />Hide</label>
     </div>
-    <div id="filters"></div>
+    <div id="filters" class="list"></div>
+    <div id="highlight"></div>
+    <div id="highlights" class="list"></div>
     <div class="row">
       <span id="stats" class="muted"></span>
       <button id="options" class="link" type="button">Settings</button>

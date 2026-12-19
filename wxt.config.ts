@@ -29,7 +29,7 @@ export default defineConfig({
   },
   manifest: {
     name: 'Unslop',
-    description: "Hide or dim the tweets you don't want to see, using filters written in plain English.",
+    description: "Hide or dim tweets you don't want to see and highlight the useful ones, using filters written in plain English.",
     minimum_chrome_version: '138',
     permissions: ['storage'],
     host_permissions: ['https://api.anthropic.com/*', 'https://api.typesafe.ai/*'],

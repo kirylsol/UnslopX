@@ -12,6 +12,19 @@ const NEW = '[role="article"][data-href*="/status/"]';
 
 export const isHomeFeed = (path = location.pathname): boolean => path === '/home';
 
+/** The id in the URL of an opened tweet. Null for photos and other pages under it. */
+export const openedTweetId = (path = location.pathname): string | null =>
+  path.match(/^\/[^/]+\/status\/(\d+)\/?$/)?.[1] ?? null;
+
+/** The opened tweet itself. In the new layout it has no data-href, so findTweets() doesn't return it. */
+export function findOpenedTweet(id: string) {
+  const link = document.querySelector(`article a[href$="/status/${id}"]`);
+  const el = link?.closest('article');
+  if (!el) return null;
+  const text = textOf(el.querySelector('[data-testid="tweetText"], [id$="-text"], [lang]'));
+  return { el, author: handleFromHref(link), text };
+}
+
 export const findTweets = (root: ParentNode = document): HTMLElement[] => [
   ...root.querySelectorAll<HTMLElement>(`${CLASSIC}, ${NEW}`),
 ];
@@ -41,7 +54,8 @@ export function adIdentity(el: HTMLElement) {
 }
 
 function extractClassic(el: HTMLElement): Tweet | null {
-  const permalink = el.querySelector('time')?.closest('a') ?? el.querySelector('a[href*="/status/"]');
+  // A quoted tweet has a time without a link, and on an opened tweet's page it comes first.
+  const permalink = el.querySelector('a[href*="/status/"] time')?.closest('a') ?? el.querySelector('a[href*="/status/"]');
   const id = statusId(permalink?.getAttribute('href'));
   if (!id) return null;
   const [text, ...quoted] = el.querySelectorAll('[data-testid="tweetText"]');

@@ -4,9 +4,17 @@ import { PartialFailure, score } from '@/lib/backends';
 import { pruneCache, readCache, writeCache } from '@/lib/cache';
 import { endpointPermission } from '@/lib/endpoint';
 import { isTransient } from '@/lib/retry';
-import { activeFilters, feedSettings, getSettings, setupProblem, type Connection } from '@/lib/settings';
+import {
+  activeFilters,
+  feedSettings,
+  getSettings,
+  setupProblem,
+  updateSettings,
+  type Connection,
+  type Filter,
+} from '@/lib/settings';
 import { recordSeen } from '@/lib/stats';
-import type { FeedState, Message, Misfire, ScoreResponse, Tweet } from '@/lib/types';
+import type { FeedState, Message, Misfire, ScoreResponse, Scores, Tweet } from '@/lib/types';
 
 const MAX_MISFIRES = 500;
 
@@ -23,10 +31,11 @@ export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message: Message, sender, sendResponse) => {
     const options = sender.url === browser.runtime.getURL('/options.html');
     if (message.type === 'test' && !options) return false;
+    if (message.type === 'change' && sender.url !== browser.runtime.getURL('/popup.html')) return false;
     trusted
       .then(() => handle(message))
       .then(sendResponse, (e) => {
-        sendResponse({ scores: {}, error: options ? errorText(e) : 'Extension request failed.' });
+        sendResponse({ scores: {}, error: options ? errorText(e) : 'Extension request failed.', retryable: true });
       });
     return true; // Keeps the channel open for the async reply.
   });
@@ -43,7 +52,9 @@ async function handle(message: Message): Promise<ScoreResponse | FeedState | voi
   switch (message.type) {
     case 'state': {
       const { misfires = [] } = (await browser.storage.local.get('misfires')) as { misfires?: Misfire[] };
-      return { settings: await feedSettings(await getSettings()), misfires: misfires.map((m) => m.id) };
+      // A tweet wrongly highlighted can still be filtered, and the other way round.
+      const ids = (highlight: boolean) => misfires.filter((m) => !!m.highlight === highlight).map((m) => m.id);
+      return { settings: await feedSettings(await getSettings()), misfires: ids(false), wrongHighlights: ids(true) };
     }
     case 'score':
       return scoreTweets(message.tweets, message.revision);
@@ -54,6 +65,15 @@ async function handle(message: Message): Promise<ScoreResponse | FeedState | voi
       return saveMisfire(message.misfire);
     case 'test':
       return testBackend(message.connection);
+    case 'change': {
+      const { change } = message;
+      await updateSettings(({ filters, highlights }) => {
+        if (!('filterId' in change)) return change;
+        const apply = (f: Filter) => (f.id === change.filterId ? { ...f, enabled: change.filterEnabled } : f);
+        return { filters: filters.map(apply), highlights: highlights.map(apply) };
+      });
+      return;
+    }
   }
 }
 
@@ -61,13 +81,16 @@ async function scoreTweets(tweets: Tweet[], revision: string): Promise<ScoreResp
   const s = await getSettings();
   const filters = activeFilters(s);
   if (!s.enabled || !filters.length || setupProblem(s) || (await feedSettings(s)).revision !== revision)
-    return { scores: {} };
+    return { scores: {}, retryable: true };
 
+  // The cache only saves money. Scoring works without it, for example when the disk is full.
   const scores = await readCache(
     tweets.map((t) => t.id),
     filters,
     s,
-  );
+  ).catch((): Record<string, Scores> => ({}));
+  const remember = (fresh: Record<string, Scores>) =>
+    writeCache(fresh, filters, s).catch((e) => console.warn('Unslop could not save scores.', e));
   if (s.backend === 'openai' && !(await browser.permissions.contains(endpointPermission(s.openai.baseUrl)))) {
     await browser.storage.local.set({ lastError: 'Site access removed. Use Connect and test to grant access again.' });
     return { scores };
@@ -75,15 +98,17 @@ async function scoreTweets(tweets: Tweet[], revision: string): Promise<ScoreResp
   // A pause, allowlist edit or provider switch can happen during the IndexedDB lookup.
   const latest = await getSettings();
   if (!latest.enabled || setupProblem(latest) || (await feedSettings(latest)).revision !== revision)
-    return { scores: {} };
-  const missing = tweets.filter((t) => !scores[t.id] && !latest.allowlist.includes(t.author.toLowerCase()));
+    return { scores: {}, retryable: true };
+  // "Always show" accounts are never filtered, so they need scores only for highlights.
+  const skipped = filters.some((f) => f.highlight) ? [] : latest.allowlist;
+  const missing = tweets.filter((t) => !scores[t.id] && !skipped.includes(t.author.toLowerCase()));
   if (!missing.length) return { scores };
 
   try {
     const fresh = await score(missing, filters, latest);
     const count = Object.keys(fresh).length;
     if (!count) throw new Error('The model returned no scores. Check the model and retry in settings.');
-    await writeCache(fresh, filters, latest);
+    await remember(fresh);
     if (count < missing.length) {
       await browser.storage.local.set({ lastError: 'The model skipped some tweets.' });
       return { scores: { ...scores, ...fresh }, retryable: true };
@@ -92,7 +117,7 @@ async function scoreTweets(tweets: Tweet[], revision: string): Promise<ScoreResp
     return { scores: { ...scores, ...fresh } };
   } catch (e) {
     const partial = e instanceof PartialFailure ? e.scores : {};
-    if (Object.keys(partial).length) await writeCache(partial, filters, latest);
+    if (Object.keys(partial).length) await remember(partial);
     await browser.storage.local.set({ lastError: errorText(e) });
     // Provider messages may echo private request data. Keep them out of the content script.
     return { scores: { ...scores, ...partial }, retryable: isTransient(e instanceof PartialFailure ? e.failure : e) };
@@ -104,7 +129,7 @@ async function testBackend(connection: Connection): Promise<ScoreResponse> {
   const problem = setupProblem(s);
   if (problem) throw new Error(problem);
   const filters = activeFilters(s);
-  if (!filters.length) throw new Error('Turn on at least one filter first.');
+  if (!filters.length) throw new Error('Turn on at least one filter or highlight first.');
   const scores = await score(
     [
       {
@@ -123,10 +148,11 @@ async function testBackend(connection: Connection): Promise<ScoreResponse> {
   return { scores };
 }
 
-async function saveMisfire(misfire: Misfire): Promise<void> {
-  const { misfires = [] } = (await browser.storage.local.get('misfires')) as { misfires?: Misfire[] };
-  const rest = misfires.filter((m) => m.id !== misfire.id);
-  await browser.storage.local.set({ misfires: [misfire, ...rest].slice(0, MAX_MISFIRES) });
-}
+const saveMisfire = (misfire: Misfire): Promise<void> =>
+  navigator.locks.request('misfires', async () => {
+    const { misfires = [] } = (await browser.storage.local.get('misfires')) as { misfires?: Misfire[] };
+    const rest = misfires.filter((m) => m.id !== misfire.id || !!m.highlight !== !!misfire.highlight);
+    await browser.storage.local.set({ misfires: [misfire, ...rest].slice(0, MAX_MISFIRES) });
+  });
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));

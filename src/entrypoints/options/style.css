@@ -3,6 +3,14 @@ main {
   margin: 0 auto;
   padding: 32px 20px 64px;
 }
+/* Stays in view, because the change may be far down the page. */
+#save-error {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 0;
+  background: var(--bg);
+}
 section {
   margin-top: 32px;
 }

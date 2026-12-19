@@ -2,10 +2,10 @@ import Anthropic from '@anthropic-ai/sdk';
 import { endpoint } from './endpoint';
 import { isTransient, ProviderError } from './retry';
 import { jevRequest, parseScores, replySchema, systemPrompt, userPrompt } from './prompt';
-import type { Filter, Settings } from './settings';
+import type { ActiveFilter, Settings } from './settings';
 import type { Scores, Tweet } from './types';
 
-type Backend = (tweets: Tweet[], filters: Filter[], s: Settings) => Promise<Record<string, Scores>>;
+type Backend = (tweets: Tweet[], filters: ActiveFilter[], s: Settings) => Promise<Record<string, Scores>>;
 
 export const score: Backend = (tweets, filters, s) => BACKENDS[s.backend](tweets, filters, s);
 
@@ -47,6 +47,11 @@ export class PartialFailure extends Error {
   }
 }
 
+/** Keeps the scores that worked, but doesn't ask for a retry if any failure was permanent. */
+function throwFailures(scores: Record<string, Scores>, reasons: unknown[]) {
+  if (reasons.length) throw new PartialFailure(scores, reasons.find((r) => !isTransient(r)) ?? reasons[0]);
+}
+
 /** Jev by TypeSafe, a small decision model. It scores one tweet per request, so a batch runs in parallel. */
 const jev: Backend = async (tweets, filters, s) => {
   const out: Record<string, Scores> = {};
@@ -73,10 +78,10 @@ const jev: Backend = async (tweets, filters, s) => {
       );
     }),
   );
-  const failures = results.filter((r) => r.status === 'rejected');
-  // Keep successes, but don't retry the batch if any failure was permanent.
-  const failed = failures.find((r) => !isTransient(r.reason)) ?? failures[0];
-  if (failed) throw new PartialFailure(out, failed.reason);
+  throwFailures(
+    out,
+    results.filter((r) => r.status === 'rejected').map((r) => r.reason),
+  );
   return out;
 };
 
@@ -117,7 +122,7 @@ const openai: Backend = async (tweets, filters, s) => {
 
 /** Chrome's Prompt API. Not in TypeScript's DOM types yet, so this covers only what we use. */
 interface LanguageModelSession {
-  prompt(input: string, options?: { responseConstraint?: object }): Promise<string>;
+  prompt(input: string, options?: { responseConstraint?: object; signal?: AbortSignal }): Promise<string>;
   destroy(): void;
 }
 interface LanguageModelApi {
@@ -132,6 +137,9 @@ export const CHROME_MODEL_OPTIONS = {
   expectedOutputs: [{ type: 'text', languages: ['en'] }],
 };
 
+/** Per group of tweets. Generous, because the first one may have to load the model. */
+const CHROME_TIMEOUT = 60_000;
+
 const chrome: Backend = async (tweets, filters) => {
   const api = chromeModel();
   const state = (await api?.availability(CHROME_MODEL_OPTIONS)) ?? 'unavailable';
@@ -140,21 +148,29 @@ const chrome: Backend = async (tweets, filters) => {
 
   // A small model does better with a few tweets at a time.
   const out: Record<string, Scores> = {};
+  const failures: unknown[] = [];
   for (let i = 0; i < tweets.length; i += 3) {
     const chunk = tweets.slice(i, i + 3);
-    const session = await api.create({
-      ...CHROME_MODEL_OPTIONS,
-      initialPrompts: [{ role: 'system', content: systemPrompt(filters) }],
-    });
+    const signal = AbortSignal.timeout(CHROME_TIMEOUT);
+    let session: LanguageModelSession | undefined;
     try {
+      session = await api.create({
+        ...CHROME_MODEL_OPTIONS,
+        initialPrompts: [{ role: 'system', content: systemPrompt(filters) }],
+        signal,
+      });
       const reply = await session.prompt(userPrompt(chunk), {
         responseConstraint: replySchema(chunk.length, filters),
+        signal,
       });
       Object.assign(out, parseScores(reply, chunk, filters));
+    } catch (e) {
+      failures.push(e);
     } finally {
-      session.destroy();
+      session?.destroy();
     }
   }
+  throwFailures(out, failures);
   return out;
 };
 

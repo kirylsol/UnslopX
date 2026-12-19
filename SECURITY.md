@@ -6,11 +6,11 @@ Use **Security → Report a vulnerability** on the GitHub repository if availabl
 
 In the private report, include the extension version, Chrome version, operating system, affected feature, expected and observed behavior, and steps to reproduce using synthetic data. Replace tokens, API keys, account handles, private endpoints and tweet text with placeholders. Do not attach an exported Wrong calls list or browser profile.
 
-If you think a key was exposed, revoke it at your provider immediately, review its usage, and create a replacement with a spending limit. **Forget connection** removes the local settings for that provider. It cannot revoke a key at the provider.
+If you think a key was exposed, revoke it at your provider immediately, review its usage, and create a replacement with a spending limit. **Forget connection** removes the local settings for that provider and its custom site access. It cannot revoke a key at the provider.
 
 ## Privacy boundaries
 
-- Feed scripts receive display settings, active filter names and thresholds, allowed handles, and IDs of posts marked Wrong. Chrome local extension storage is restricted to trusted extension contexts.
+- Feed scripts receive display settings, active filter and highlight names and strictness, allowed handles, and IDs of posts marked Wrong. Chrome local extension storage is restricted to trusted extension contexts.
 - The extension worker sends scoring requests. Remote endpoints must use HTTPS. HTTP is allowed only on loopback.
 - A connection test sends the active filters and an invented tweet to the selected provider. Switching providers takes effect only after the test succeeds.
 - Turning Unslop off discards queued feed requests. Requests already sent to a provider cannot be recalled.

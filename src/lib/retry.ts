@@ -13,9 +13,20 @@ export class ProviderError extends Error {
   }
 }
 
+const TRANSIENT = [
+  'TimeoutError',
+  'APIConnectionError',
+  'APIConnectionTimeoutError',
+  // Chrome's built-in model, for example when its process restarts.
+  'AbortError',
+  'InvalidStateError',
+  'OperationError',
+  'UnknownError',
+];
+
 export function isTransient(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if ('status' in error && typeof error.status === 'number')
     return [408, 409, 429].includes(error.status) || error.status >= 500;
-  return ['TimeoutError', 'APIConnectionError', 'APIConnectionTimeoutError'].includes(error.name);
+  return TRANSIENT.includes(error.name);
 }

@@ -10,6 +10,9 @@
   <body>
     <main>
       <h1>Unslop settings</h1>
+      <p id="save-error" class="error" role="alert" hidden>
+        Your last change wasn’t saved. Try it again, or reload this page to see the saved settings.
+      </p>
 
       <section>
         <h2>Model</h2>
@@ -85,19 +88,29 @@
       </section>
 
       <section>
+        <h2>Highlights</h2>
+        <p class="muted">
+          Describe what is worth reading. Turn on “Highlight the best” in the popup to use these, with or without
+          your filters. Higher strictness highlights fewer tweets.
+        </p>
+        <div id="highlights"></div>
+        <div class="actions"><button id="add-highlight" type="button">Add highlight</button></div>
+      </section>
+
+      <section>
         <h2>Display</h2>
         <div id="display"></div>
       </section>
 
       <section>
         <h2>Always show</h2>
-        <label class="muted" for="allowlist">Accounts that are never filtered, one per line.</label>
+        <label class="muted" for="allowlist">Accounts that are never filtered, one per line. They can still be highlighted.</label>
         <textarea id="allowlist" spellcheck="false" placeholder="@handle"></textarea>
       </section>
 
       <section>
         <h2>Wrong calls</h2>
-        <p class="muted">Tweets you marked “Wrong”. Use them to improve your filter descriptions.</p>
+        <p class="muted">Tweets you marked “Wrong”. Use them to improve your descriptions.</p>
         <ul id="misfires"></ul>
         <div class="actions">
           <button id="export-misfires" type="button">Export JSON</button>

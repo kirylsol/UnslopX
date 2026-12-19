@@ -1,15 +1,17 @@
 /**
  * End-to-end smoke test: loads the built extension in a temporary Chrome profile, serves
- * tests/fixtures/home.html as https://x.com/home, and scores tweets with a fake model server.
+ * tests/fixtures as https://x.com, and scores tweets with a fake model server.
  * Needs Google Chrome. Set HEADFUL=1 to watch, SHOTS=dir to save screenshots.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import puppeteer from 'puppeteer-core';
 
 const fixture = readFileSync('tests/fixtures/home.html', 'utf8');
+const thread = readFileSync('tests/fixtures/thread.html', 'utf8');
 
 // --- Fake OpenAI-compatible server ---
 const requests = [];
@@ -28,8 +30,15 @@ const handle = async (req, res) => {
   const { messages } = JSON.parse(body);
   const tweets = JSON.parse(messages[1].content);
   requests.push({ system: messages[0].content, tweets });
+  const scoreOf = (text) => ({
+    ...(/Agree\?/.test(text) && { slop: 0.91 }),
+    ...(/doomed/.test(text) && { doom: 0.7 }),
+    ...(/write-up|wrong unit/.test(text) && { h_learn: 0.92 }),
+  });
+  // Like a real model, score only what the prompt asks for.
+  const asked = ([id]) => messages[0].content.includes(`"${id}" (`);
   const scores = Object.fromEntries(
-    tweets.map((t) => [t.id, /Agree\?/.test(t.text) ? { slop: 0.91 } : /doomed/.test(t.text) ? { doom: 0.7 } : {}]),
+    tweets.map((t) => [t.id, Object.fromEntries(Object.entries(scoreOf(t.text)).filter(asked))]),
   );
   res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(empty ? {} : scores) } }] }));
@@ -75,7 +84,7 @@ try {
   const shot = async (page, name) => {
     if (!process.env.SHOTS) return;
     const file = path.join(process.env.SHOTS, name + '.png');
-    if (name === 'dim' || name === 'hide') {
+    if (['dim', 'hide', 'highlight'].includes(name)) {
       await page.bringToFront();
       const clip = await page.$eval('main', (el) => {
         const { x, y, width, height } = el.getBoundingClientRect();
@@ -90,7 +99,7 @@ try {
     await page.setViewport({ width: 800, height: 960, deviceScaleFactor: 2 });
     await page.setRequestInterception(true);
     page.on('request', (r) =>
-      r.url().startsWith('https://x.com/') ? r.respond({ contentType: 'text/html', body: fixture }) : r.continue(),
+      r.url().startsWith('https://x.com/') ? r.respond({ contentType: 'text/html', body: r.url().includes('/status/') ? thread : fixture }) : r.continue(),
     );
     await page.goto(`https://x.com${pathname}`);
     return page;
@@ -121,6 +130,7 @@ try {
     assert(await check());
   };
 
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let page;
   await step('without a model set up, only promoted tweets are filtered', async () => {
     page = await openX();
@@ -267,13 +277,194 @@ try {
     await setSettings({ enabled: true });
   });
 
-  await step('does nothing outside the home feed', async () => {
+  await step('does nothing on other pages, such as profiles', async () => {
     const profile = await openX('/growthguru');
     await new Promise((r) => setTimeout(r, 600));
     assert.deepEqual(Object.values(await looks(profile)).filter(Boolean), []);
   });
 
-  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await step('filtered tweets stay filtered behind the composer, which changes the URL', async () => {
+    const go = (url) => page.evaluate((url) => history.pushState({}, '', url), url);
+    const filtered = { 'classic-bait': 'bar', 'new-doom': '', ...ads('bar') };
+    await page.bringToFront();
+    await expectLooks(page, filtered);
+    await go('/compose/post');
+    await pause(600);
+    await expectLooks(page, filtered);
+    // An element reused for another tweet must not stay filtered outside the home feed.
+    const reuse = (id) => page.$eval('#new-ad', (el, id) => (el.dataset.href = `/otherbrand/status/${id}`), id);
+    await reuse(2999);
+    await expectLooks(page, { ...filtered, 'new-ad': '' });
+    await reuse(2003);
+    await go('/home');
+    await expectLooks(page, filtered);
+  });
+
+  await step('on an opened tweet, filters replies but not the tweet, its parent or its author', async () => {
+    const before = requests.length;
+    const tab = await openX('/alice/status/4002');
+    const expected = {
+      parent: '', opened: '', 'own-reply': '', 'bait-reply': 'bar', 'good-reply': '', 'reply-ad': 'bar',
+    };
+    await until(async () => isDeepStrictEqual(await looks(tab), expected));
+    assert.equal(requests.length, before + 1);
+    assert.deepEqual(
+      requests.at(-1).tweets.map((t) => [t.author, t.replyTo]),
+      [['@growthguru', 'Huge news. Agree?'], ['@carol', 'Huge news. Agree?']],
+    );
+
+    // X removes the opened tweet when you scroll down, and adds more replies.
+    await tab.evaluate(() => {
+      document.getElementById('opened').remove();
+      const more = document.getElementById('good-reply').cloneNode(true);
+      more.id = 'late-reply';
+      more.querySelector('time').closest('a').href = '/dave/status/4006';
+      more.querySelector('[data-testid="tweetText"]').textContent = 'Wow. Agree?';
+      document.querySelector('main').append(more);
+    });
+    const { opened: _, ...rest } = expected;
+    await until(async () => isDeepStrictEqual(await looks(tab), { ...rest, 'late-reply': 'bar' }));
+    await tab.close();
+  });
+
+  await step('highlights the best tweets while hiding slop, with one request for both', async () => {
+    // The "Always show" list protects tweets from being hidden. It must not stop a highlight.
+    await setSettings({ allowlist: ['alice'] });
+    // This one matches a filter and a highlight. The highlight wins.
+    await page.$eval('#new-quote', (el) => {
+      el.dataset.href = '/carol/status/3090';
+      el.querySelector('[id$="-text"]').textContent = 'A write-up on roasting tomatoes. Agree?';
+    });
+    const before = requests.length;
+    const popup = await browser.newPage();
+    await popup.setViewport({ width: 280, height: 440 });
+    await popup.goto(`${extension}/popup.html`);
+    await popup.waitForSelector('#highlight input');
+    assert.equal(await popup.$eval('#highlights', (el) => el.hidden), true);
+    await popup.click('#highlight input');
+    await popup.waitForSelector('#highlights:not([hidden])');
+    await page.bringToFront();
+    const both = {
+      'classic-bait': 'bar', 'classic-quote': 'highlight', 'new-doom': '', 'new-quote': 'highlight', ...ads('bar'),
+    };
+    await expectLooks(page, both);
+    const combined = requests.slice(before).filter((r) => /h_learn/.test(r.system));
+    assert.equal(combined.length, 1);
+    assert.match(combined[0].system, /"slop"/);
+    assert.equal(await page.$eval('#classic-quote .unslop-badge span', (el) => el.textContent), 'Learn something new · 0.92');
+    await shot(page, 'highlight');
+    await popup.bringToFront();
+    await until(async () => /^Filtered \d+ · Highlighted 2 of \d+ today$/.test(await popup.$eval('#stats', (el) => el.textContent)));
+    await shot(popup, 'popup-highlight');
+
+    const tab = await openX('/alice/status/4002');
+    await until(async () =>
+      isDeepStrictEqual(await looks(tab), {
+        parent: '', opened: '', 'own-reply': '', 'bait-reply': 'bar', 'good-reply': 'highlight', 'reply-ad': 'bar',
+      }),
+    );
+    await tab.close();
+
+    // "Wrong" takes back only the highlight, so the filter applies again.
+    await page.bringToFront();
+    await page.click('#new-quote .unslop-badge button');
+    await expectLooks(page, { ...both, 'new-quote': 'bar' });
+    await until(async () => (await getStore('misfires'))[0].highlight === true);
+
+    // Highlights only.
+    await popup.bringToFront();
+    await popup.click('[name="mode"][value="off"]');
+    await popup.waitForSelector('#filters[hidden]');
+    await page.bringToFront();
+    await expectLooks(page, { 'classic-bait': '', 'classic-quote': 'highlight', 'new-doom': '', ...ads('') });
+
+    await popup.bringToFront();
+    await popup.click('[name="mode"][value="hide"]');
+    await popup.click('#highlight input');
+    await popup.waitForSelector('#highlights[hidden]');
+    await popup.close();
+    await setSettings({ allowlist: [] });
+    await page.bringToFront();
+    await expectLooks(page, { 'classic-bait': 'bar', 'new-doom': '', 'new-quote': 'bar', ...ads('bar') });
+  });
+
+  await step('scores are used even when the cache cannot be read or written', async () => {
+    await worker.evaluate(() => {
+      const { get, put } = IDBObjectStore.prototype;
+      globalThis.restoreCache = () => void Object.assign(IDBObjectStore.prototype, { get, put });
+      IDBObjectStore.prototype.get = IDBObjectStore.prototype.put = () => {
+        throw new DOMException('disk full', 'QuotaExceededError');
+      };
+    });
+    await page.$eval('#new-quote', (el) => (el.dataset.href = '/carol/status/3100'));
+    await page.bringToFront();
+    await expectLooks(page, { 'classic-bait': 'bar', 'new-doom': '', 'new-quote': 'bar', ...ads('bar') });
+    await worker.evaluate(() => globalThis.restoreCache());
+  });
+
+  await step('a tab recovers when its first settings request fails', async () => {
+    await worker.evaluate(() => {
+      const { local } = chrome.storage;
+      const get = local.get;
+      local.get = function (key) {
+        if (key !== 'misfires') return get.call(local, key);
+        local.get = get;
+        globalThis.failedOnce = true;
+        return Promise.reject(new Error('temporary failure'));
+      };
+    });
+    const tab = await openX();
+    await expectLooks(tab, { 'classic-bait': 'bar', 'new-doom': '', ...ads('bar') });
+    assert(await worker.evaluate(() => globalThis.failedOnce));
+    await tab.close();
+  });
+
+  await step('quick changes do not overwrite each other, and a failed save does not block the next', async () => {
+    const enabled = async () => (await getStore('settings')).filters.map((f) => f.enabled);
+    const before = await enabled();
+    const popup = await browser.newPage();
+    await popup.goto(`${extension}/popup.html`);
+    await popup.waitForSelector('#filters input');
+    const toggleAll = () =>
+      popup.$$eval('#filters input', (els, n) => els.slice(0, n).forEach((el) => el.click()), before.length);
+    await toggleAll();
+    await until(async () => (await enabled()).every((on, i) => on !== before[i]));
+    await toggleAll();
+    await until(async () => (await enabled()).every((on, i) => on === before[i]));
+    await popup.close();
+
+    const tab = await openOptions();
+    const misfire = (id) => ({ id, author: 'a', text: '', filter: 'Slop', score: 1, at: '' });
+    await tab.evaluate(
+      (list) => Promise.all(list.map((misfire) => chrome.runtime.sendMessage({ type: 'misfire', misfire }))),
+      [misfire('9001'), misfire('9002')],
+    );
+    await tab.click('#add-highlight');
+    await tab.waitForSelector('#highlights .filter:nth-child(3)');
+    const { filters, highlights } = await getStore('settings');
+    assert.deepEqual([filters.length, highlights.length], [before.length, 3]);
+    const ids = (await getStore('misfires')).map((m) => m.id);
+    assert(ids.includes('9001') && ids.includes('9002'));
+
+    await tab.evaluate(() => {
+      const { local } = chrome.storage;
+      const set = local.set;
+      local.set = () => {
+        local.set = set;
+        return Promise.reject(new Error('temporary failure'));
+      };
+    });
+    await tab.click('.filter:nth-child(3) .switch');
+    await tab.waitForSelector('#save-error:not([hidden])');
+    await tab.click('.filter:nth-child(4) .switch');
+    await until(async () => (await enabled())[3] === false);
+    await tab.waitForSelector('#save-error[hidden]');
+    assert.equal((await enabled())[2], true);
+    await tab.click('.filter:nth-child(4) .switch');
+    await until(async () => (await enabled())[3] === true);
+    await tab.close();
+  });
+
   const options = await openOptions();
   const state = () => options.evaluate(() => chrome.runtime.sendMessage({ type: 'state' }));
   await step('the feed receives no credentials, endpoint or filter descriptions', async () => {
@@ -381,10 +572,17 @@ try {
 
   await step('forgetting the connection removes the key and stops model scoring', async () => {
     await options.bringToFront();
+    await options.evaluate(() => {
+      chrome.permissions.remove = async ({ origins }) => {
+        globalThis.removedSite = origins[0];
+        return true;
+      };
+    });
     options.once('dialog', (d) => d.accept());
     await options.click('#forget');
     await until(async () => !(await getStore('settings')).openai.apiKey);
     assert.equal((await state()).settings.ready, false);
+    await until(() => options.evaluate(() => globalThis.removedSite === 'http://127.0.0.1/*'));
   });
 
   console.log('\nAll good.');

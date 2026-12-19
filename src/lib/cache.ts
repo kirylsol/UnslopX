@@ -15,13 +15,24 @@ interface Entry {
 }
 
 let dbPromise: Promise<IDBDatabase> | undefined;
-const db = () =>
-  (dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('unslop', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' }).createIndex('at', 'at');
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  }));
+const forget = () => {
+  dbPromise = undefined;
+};
+function db(): Promise<IDBDatabase> {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open('unslop', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' }).createIndex('at', 'at');
+      req.onsuccess = () => {
+        req.result.onclose = forget;
+        resolve(req.result);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    dbPromise.catch(forget); // Open it again next time instead of remembering the failure.
+  }
+  return dbPromise;
+}
 
 const done = <T>(req: IDBRequest<T>): Promise<T> =>
   new Promise((resolve, reject) => {
@@ -31,6 +42,7 @@ const done = <T>(req: IDBRequest<T>): Promise<T> =>
 
 export function cacheKey(f: Filter, s: Settings): string {
   return JSON.stringify([
+    2, // Raise this to drop old scores. Version 1 could store unreadable scores as 0.
     s.backend,
     s.backend === 'openai' ? s.openai.baseUrl.replace(/\/+$/, '') : null,
     s.backend === 'chrome' ? null : s[s.backend].model,

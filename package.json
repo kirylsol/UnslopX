@@ -1,7 +1,7 @@
 {
   "name": "unslop",
   "version": "0.1.0",
-  "description": "Hide or dim the tweets you don't want to see, using filters written in plain English.",
+  "description": "Hide or dim tweets you don't want to see and highlight the useful ones, using filters written in plain English.",
   "license": "MIT",
   "private": true,
   "type": "module",

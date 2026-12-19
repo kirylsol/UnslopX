@@ -19,11 +19,20 @@ let s: Settings = await getSettings();
 
 let saving: Promise<void> = Promise.resolve();
 
-/** Saves run in order, so quick edits can't overwrite each other. */
+/** Saves run in order. A failed save shows a message and doesn't block the next one. */
 function save(patch: (s: Settings) => Partial<Settings>): Promise<void> {
-  saving = saving.then(async () => {
-    s = await updateSettings(patch(await getSettings()));
-  });
+  saving = saving
+    .catch(() => {})
+    .then(async () => {
+      s = await updateSettings(patch);
+    });
+  const showError = (failed: boolean) => {
+    $('save-error').hidden = !failed;
+  };
+  saving.then(
+    () => showError(false),
+    () => showError(true),
+  );
   return saving;
 }
 
@@ -92,6 +101,17 @@ form.oninput = () => {
   result.textContent = '';
 };
 
+/** Gives back access to a custom endpoint's site, unless the saved connection still uses that site. */
+async function releaseSite(baseUrl: string) {
+  try {
+    const old = endpointPermission(baseUrl);
+    const inUse = s.openai.confirmedOrigin && endpointPermission(s.openai.baseUrl).origins[0] === old.origins[0];
+    if (!inUse) await browser.permissions.remove(old);
+  } catch {
+    // Not a valid endpoint, or a site Unslop always needs.
+  }
+}
+
 function draft(): Connection {
   if (selected === 'chrome') return { backend: 'chrome' };
   if (selected === 'openai') checkOrigin();
@@ -117,16 +137,18 @@ $('test').onclick = async () => {
       const granted = await browser.permissions.request(endpointPermission(connection.openai.baseUrl));
       if (!granted) throw new Error(`Unslop needs access to ${hostname} to score tweets there.`);
     }
-    await saving;
+    await saving.catch(() => {});
     const reply: ScoreResponse = await browser.runtime.sendMessage({ type: 'test', connection } satisfies Message);
     if (reply.error) throw new Error(reply.error);
     if (!reply.scores.test) throw new Error('The model did not score the test tweet.');
+    const previousUrl = s.openai.baseUrl;
     await save(() => ({ ...connection, connectionId: crypto.randomUUID() }));
+    await releaseSite(previousUrl);
     loadConnection();
     keyOrigin = currentOrigin();
     const scores = Object.entries(reply.scores.test)
       .filter(([, n]) => n > 0)
-      .map(([id, n]) => `${s.filters.find((f) => f.id === id)?.name ?? id} ${n.toFixed(2)}`);
+      .map(([id, n]) => `${[...s.filters, ...s.highlights].find((f) => f.id === id)?.name ?? id} ${n.toFixed(2)}`);
     result.className = 'ok';
     result.textContent = `Connected. Sample score — ${scores.join(', ') || 'no match'}`;
   } catch (e) {
@@ -140,7 +162,9 @@ $('test').onclick = async () => {
 $('forget').onclick = async () => {
   if (selected === 'chrome' || !confirm('Remove this provider’s saved key and model settings?')) return;
   const provider = selected;
+  const previousUrl = s.openai.baseUrl;
   await save(() => ({ [provider]: DEFAULT_SETTINGS[provider] }));
+  if (provider === 'openai') await releaseSite(previousUrl);
   loadConnection();
   keyOrigin = currentOrigin();
   result.className = 'muted';
@@ -179,15 +203,17 @@ $('chrome-download').onclick = async () => {
 
 // --- Filters --------------------------------------------------------------
 
-const saveFilter = (id: string, patch: Partial<Filter>) =>
-  save((s) => ({ filters: s.filters.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
+type List = 'filters' | 'highlights';
 
-function filterEditor(f: Filter): HTMLElement {
-  const enabled = h('input', { type: 'checkbox', className: 'switch', checked: f.enabled, ariaLabel: 'Filter on' });
-  enabled.onchange = () => void saveFilter(f.id, { enabled: enabled.checked });
+function filterEditor(list: List, f: Filter): HTMLElement {
+  const saveFilter = (patch: Partial<Filter>) =>
+    save((s) => ({ [list]: s[list].map((x) => (x.id === f.id ? { ...x, ...patch } : x)) }));
 
-  const name = h('input', { value: f.name, ariaLabel: 'Filter name' });
-  name.onchange = () => void saveFilter(f.id, { name: name.value.trim() || 'Untitled' });
+  const enabled = h('input', { type: 'checkbox', className: 'switch', checked: f.enabled, ariaLabel: 'On' });
+  enabled.onchange = () => void saveFilter({ enabled: enabled.checked });
+
+  const name = h('input', { value: f.name, ariaLabel: 'Name' });
+  name.onchange = () => void saveFilter({ name: name.value.trim() || 'Untitled' });
 
   const strictness = h(
     'select',
@@ -196,20 +222,23 @@ function filterEditor(f: Filter): HTMLElement {
       h('option', { value: v, selected: v === f.strictness }, v[0]!.toUpperCase() + v.slice(1)),
     ),
   );
-  strictness.onchange = () => void saveFilter(f.id, { strictness: strictness.value as Strictness });
+  strictness.onchange = () => void saveFilter({ strictness: strictness.value as Strictness });
 
   const description = h('textarea', {
     value: f.description,
     ariaLabel: 'Description',
-    placeholder: 'Example: Tweets that are vague hype about AI with no concrete detail.',
+    placeholder:
+      list === 'filters'
+        ? 'Example: Tweets that are vague hype about AI with no concrete detail.'
+        : 'Example: Lessons from people who built something, with numbers or specifics.',
   });
-  description.onchange = () => void saveFilter(f.id, { description: description.value });
+  description.onchange = () => void saveFilter({ description: description.value });
 
   const remove = h('button', { type: 'button', className: 'link' }, 'Delete');
   remove.onclick = async () => {
-    if (!confirm(`Delete the “${f.name}” filter?`)) return;
-    await save((s) => ({ filters: s.filters.filter((x) => x.id !== f.id) }));
-    renderFilters();
+    if (!confirm(`Delete “${f.name}”?`)) return;
+    await save((s) => ({ [list]: s[list].filter((x) => x.id !== f.id) }));
+    renderFilters(list);
   };
 
   return h(
@@ -220,16 +249,16 @@ function filterEditor(f: Filter): HTMLElement {
   );
 }
 
-const renderFilters = () => $('filters').replaceChildren(...s.filters.map(filterEditor));
+const renderFilters = (list: List) => $(list).replaceChildren(...s[list].map((f) => filterEditor(list, f)));
 
-$('add-filter').onclick = async () => {
+async function addFilter(list: List, name: string) {
   const id = `custom_${Date.now().toString(36)}`;
-  await save((s) => ({
-    filters: [...s.filters, { id, name: 'New filter', description: '', enabled: true, strictness: 'medium' }],
-  }));
-  renderFilters();
-  $('filters').querySelector<HTMLInputElement>('.filter:last-child input:not(.switch)')?.select();
-};
+  await save((s) => ({ [list]: [...s[list], { id, name, description: '', enabled: true, strictness: 'medium' }] }));
+  renderFilters(list);
+  $(list).querySelector<HTMLInputElement>('.filter:last-child input:not(.switch)')?.select();
+}
+$('add-filter').onclick = () => addFilter('filters', 'New filter');
+$('add-highlight').onclick = () => addFilter('highlights', 'New highlight');
 
 // --- Display and allowlist ------------------------------------------------
 
@@ -274,7 +303,7 @@ async function renderMisfires() {
             h(
               'div',
               { className: 'muted' },
-              `${m.filter}${m.score === null ? '' : ` · ${m.score.toFixed(2)}`} · `,
+              `${m.highlight ? 'Highlighted: ' : ''}${m.filter}${m.score === null ? '' : ` · ${m.score.toFixed(2)}`} · `,
               h('a', { href: `https://x.com/i/status/${m.id}`, target: '_blank' }, `@${m.author}`),
             ),
             m.text,
@@ -292,7 +321,8 @@ $('export-misfires').onclick = async () => {
   URL.revokeObjectURL(url);
 };
 $('clear-misfires').onclick = async () => {
-  if (confirm('Clear the list? These tweets can be filtered again.')) await browser.storage.local.remove('misfires');
+  if (confirm('Clear the list? These tweets can be filtered again.'))
+    await navigator.locks.request('misfires', () => browser.storage.local.remove('misfires'));
 };
 
 browser.storage.local.onChanged.addListener((changes) => {
@@ -300,5 +330,6 @@ browser.storage.local.onChanged.addListener((changes) => {
 });
 
 showBackend();
-renderFilters();
+renderFilters('highlights');
+renderFilters('filters');
 void renderMisfires();

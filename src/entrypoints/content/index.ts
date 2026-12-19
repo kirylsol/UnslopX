@@ -1,23 +1,38 @@
 import './style.css';
 import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
-import { adIdentity, closestTweet, extractTweet, findTweets, isHomeFeed, isPromoted } from '@/lib/selectors';
+import {
+  adIdentity,
+  closestTweet,
+  extractTweet,
+  findOpenedTweet,
+  findTweets,
+  isHomeFeed,
+  isPromoted,
+  openedTweetId,
+} from '@/lib/selectors';
 import { nextRetry } from '@/lib/retry';
-import { THRESHOLDS, type FeedSettings } from '@/lib/settings';
-import type { FeedState, Message, Misfire, ScoreResponse, Scores, Tweet } from '@/lib/types';
+import { HIGHLIGHT_THRESHOLDS, THRESHOLDS, type FeedSettings } from '@/lib/settings';
+import type { FeedState, Message, Misfire, Outcome, ScoreResponse, Scores, Tweet } from '@/lib/types';
 
 const BATCH_SIZE = 10;
 const BATCH_DELAY = 300;
 /** Never keep a tweet blurred longer than this, even if the model is slow. */
 const MAX_BLUR = 8_000;
 
-type Verdict = { state: 'clean' | 'waiting' } | { state: 'filtered'; filter: string; score: number | null };
+type Match = { state: 'filtered' | 'highlighted'; filter: string; score: number | null };
+type Verdict =
+  | { state: 'clean'; uncounted?: boolean }
+  // It can be blurred only if it may end up hidden.
+  | { state: 'waiting'; blur: boolean }
+  | Match;
 
 export default defineContentScript({
   matches: ['https://x.com/*'],
   async main(ctx) {
     let settings: FeedSettings;
     let misfires = new Set<string>();
+    let wrongHighlights = new Set<string>();
     let generation = 0;
 
     const results = new Map<string, Scores>();
@@ -27,27 +42,68 @@ export default defineContentScript({
     let queue: Tweet[] = [];
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
+    // --- Where to filter --------------------------------------------------
+
+    const isActive = () => isHomeFeed() || openedTweetId() !== null;
+
+    /** The opened tweet. Kept after X removes it from the page, which happens when you scroll down. */
+    let opened: { id: string; author: string; text: string; above: Set<string> } | undefined;
+    let openedEl: Element | undefined;
+
+    function readOpened() {
+      const id = openedTweetId();
+      openedEl = undefined;
+      if (!id) return;
+      if (opened?.id !== id) opened = undefined;
+      const found = findOpenedTweet(id);
+      if (!found) return;
+      openedEl = found.el;
+      opened = { id, author: found.author, text: found.text, above: opened?.above ?? new Set() };
+    }
+
+    /** You chose to read the opened tweet, so the tweets it replies to and its author's replies are not filtered. */
+    function isPartOfOpened(el: HTMLElement, id: string, author: string): boolean {
+      if (!opened) return false;
+      if (openedEl) {
+        const position = openedEl.compareDocumentPosition(el);
+        const below = position & Node.DOCUMENT_POSITION_FOLLOWING && !(position & Node.DOCUMENT_POSITION_CONTAINED_BY);
+        if (!below) opened.above.add(id);
+      }
+      return opened.above.has(id) || author === opened.author;
+    }
+
     // --- Deciding ---------------------------------------------------------
 
-    function judge(el: HTMLElement, tweet: Tweet | null, author: string): Verdict {
-      if (settings.allowlist.includes(author.toLowerCase()) || (tweet && misfires.has(tweet.id)))
-        return { state: 'clean' };
-      if (settings.hidePromoted && isPromoted(el)) return { state: 'filtered', filter: 'Promoted', score: null };
+    function judge(el: HTMLElement, tweet: Tweet | null, id: string, author: string): Verdict {
+      const onOpenedTweet = openedTweetId() !== null;
+      // Leave the opened tweet alone. Until it has loaded, we can't tell which tweets are replies to it.
+      if (onOpenedTweet && (!opened || id === opened.id)) return { state: 'clean', uncounted: true };
 
-      const filters = settings.filters;
-      if (!tweet || !(tweet.text || tweet.quoted || tweet.imageAlt) || !filters.length || !settings.ready)
-        return { state: 'clean' };
+      const promoted = isPromoted(el);
+      const inThread = onOpenedTweet && !promoted && isPartOfOpened(el, id, author);
+      const canFilter = !inThread && !misfires.has(id) && !settings.allowlist.includes(author.toLowerCase());
+      const canHighlight = !promoted && !wrongHighlights.has(id);
+      if (promoted && canFilter && settings.hidePromoted && settings.mode !== 'off')
+        return { state: 'filtered', filter: 'Promoted', score: null };
+
+      const clean: Verdict = { state: 'clean', uncounted: inThread };
+      const filters = settings.filters.filter((f) => (f.highlight ? canHighlight : canFilter));
+      if (!tweet || !(tweet.text || tweet.quoted || tweet.imageAlt) || !filters.length || !settings.ready) return clean;
 
       const scores = results.get(tweet.id);
       if (!scores) {
-        enqueue(tweet);
+        if (!isActive()) return clean;
+        enqueue(onOpenedTweet ? { ...tweet, replyTo: opened?.text } : tweet);
         const since = requested.get(tweet.id);
-        return { state: since && Date.now() - since < MAX_BLUR ? 'waiting' : 'clean' };
+        if (!since || Date.now() - since >= MAX_BLUR) return clean;
+        return { state: 'waiting', blur: filters.some((f) => !f.highlight) };
       }
+      // A highlight wins over a filter: hiding a good tweet is worse than showing a bad one.
       const [hit] = filters
-        .filter((f) => (scores[f.id] ?? 0) >= THRESHOLDS[f.strictness])
-        .sort((a, b) => scores[b.id]! - scores[a.id]!);
-      return hit ? { state: 'filtered', filter: hit.name, score: scores[hit.id]! } : { state: 'clean' };
+        .filter((f) => (scores[f.id] ?? 0) >= (f.highlight ? HIGHLIGHT_THRESHOLDS : THRESHOLDS)[f.strictness])
+        .sort((a, b) => Number(b.highlight) - Number(a.highlight) || scores[b.id]! - scores[a.id]!);
+      if (!hit) return clean;
+      return { state: hit.highlight ? 'highlighted' : 'filtered', filter: hit.name, score: scores[hit.id]! };
     }
 
     // --- Scoring ----------------------------------------------------------
@@ -72,15 +128,14 @@ export default defineContentScript({
     async function flush() {
       clearTimeout(flushTimer);
       flushTimer = undefined;
-      if (!settings.enabled || !isHomeFeed() || ctx.isInvalid) return cancelPending();
+      if (!settings.enabled || !isActive() || ctx.isInvalid) return cancelPending();
       const tweets = queue;
       queue = [];
       if (!tweets.length) return;
 
       const current = generation;
-      const reply = await send<ScoreResponse>({ type: 'score', tweets, revision: settings.revision }).catch(
-        (): ScoreResponse => ({ scores: {} }),
-      );
+      const request = send<ScoreResponse | undefined>({ type: 'score', tweets, revision: settings.revision });
+      const reply = (await request.catch(() => undefined)) ?? { scores: {}, retryable: true };
       if (current !== generation || ctx.isInvalid) return;
 
       const delays = new Set<number>();
@@ -105,36 +160,44 @@ export default defineContentScript({
 
     function scan() {
       if (!settings) return;
-      const on = settings.enabled && isHomeFeed();
-      if (!on && requested.size) cancelPending();
+      const active = isActive();
+      if (!(settings.enabled && active) && requested.size) cancelPending();
+      readOpened();
       for (const el of findTweets()) {
-        if (!on) {
+        const tweet = extractTweet(el);
+        const { author, id } = tweet ?? adIdentity(el);
+        // The composer and photos change the URL but leave the feed on the page behind them.
+        // Tweets filtered there stay filtered. Nothing else is touched on other pages.
+        const filterable = active || badgeOf(el)?.dataset.key?.startsWith(`${id}|`);
+        if (!settings.enabled || !filterable) {
           draw(el, '', { state: 'clean' });
           continue;
         }
-        const tweet = extractTweet(el);
-        const { author, id } = tweet ?? adIdentity(el);
-        const verdict = judge(el, tweet, author);
+        const verdict = judge(el, tweet, id, author);
         draw(el, id, verdict, tweet);
-        if (tweet && verdict.state !== 'waiting') report(tweet.id, verdict.state === 'filtered');
+        if (!tweet || verdict.state === 'waiting') continue;
+        if (verdict.state !== 'clean') report(tweet.id, verdict.state);
+        else if (!verdict.uncounted) report(tweet.id, 'shown');
       }
     }
 
     function draw(el: HTMLElement, id: string, verdict: Verdict, tweet?: Tweet | null) {
       const look =
         verdict.state === 'waiting'
-          ? settings.mode === 'hide'
+          ? settings.mode === 'hide' && verdict.blur
             ? 'blur'
             : ''
           : verdict.state === 'clean'
             ? ''
-            : revealed.has(id)
-              ? 'shown'
-              : settings.mode === 'dim'
-                ? 'dim'
-                : settings.showBar
-                  ? 'bar'
-                  : 'gone';
+            : verdict.state === 'highlighted'
+              ? 'highlight'
+              : revealed.has(id)
+                ? 'shown'
+                : settings.mode === 'dim'
+                  ? 'dim'
+                  : settings.showBar
+                    ? 'bar'
+                    : 'gone';
 
       // Only touch the page when something changed, or the MutationObserver would loop.
       if ((el.dataset.unslop ?? '') !== look) {
@@ -142,8 +205,8 @@ export default defineContentScript({
         else delete el.dataset.unslop;
       }
 
-      const old = el.querySelector<HTMLElement>(':scope > .unslop-badge');
-      if (verdict.state !== 'filtered') {
+      const old = badgeOf(el);
+      if (verdict.state === 'clean' || verdict.state === 'waiting') {
         old?.remove();
         return;
       }
@@ -154,15 +217,15 @@ export default defineContentScript({
       const key = `${id}|${look}|${label}`;
       if (old?.dataset.key === key) return;
       old?.remove();
-      el.append(badge(key, label, id, look === 'shown', verdict, tweet));
+      el.append(badge(key, label, id, look, verdict, tweet));
     }
 
     function badge(
       key: string,
       label: string,
       id: string,
-      isShown: boolean,
-      verdict: Verdict & { state: 'filtered' },
+      look: string,
+      verdict: Match,
       tweet?: Tweet | null,
     ) {
       const root = document.createElement('div');
@@ -170,16 +233,23 @@ export default defineContentScript({
       root.dataset.key = key;
       root.addEventListener('click', (e) => e.stopPropagation()); // Don't open the tweet.
 
-      const toggle = button(label, isShown ? 'Filter this tweet again' : 'Show this tweet', () => {
-        if (!revealed.delete(id)) revealed.add(id);
-        scan();
-      });
-      root.append(toggle);
+      const highlight = verdict.state === 'highlighted';
+      if (highlight) {
+        const text = document.createElement('span');
+        text.textContent = label;
+        root.append(text);
+      } else {
+        const toggle = button(label, look === 'shown' ? 'Filter this tweet again' : 'Show this tweet', () => {
+          if (!revealed.delete(id)) revealed.add(id);
+          scan();
+        });
+        root.append(toggle);
+      }
 
       if (tweet) {
         root.append(
-          button('Wrong', 'This tweet should not have been filtered', () => {
-            misfires.add(id);
+          button('Wrong', `This tweet should not have been ${highlight ? 'highlighted' : 'filtered'}`, () => {
+            (highlight ? wrongHighlights : misfires).add(id);
             const { filter, score } = verdict;
             const misfire: Misfire = {
               id,
@@ -188,6 +258,7 @@ export default defineContentScript({
               filter,
               score,
               at: new Date().toISOString(),
+              ...(highlight && { highlight }),
             };
             void send({ type: 'misfire', misfire });
             scan();
@@ -199,14 +270,14 @@ export default defineContentScript({
 
     // --- Stats ------------------------------------------------------------
 
-    const reported = new Map<string, boolean>();
-    let unsent: Record<string, boolean> = {};
+    const reported = new Map<string, Outcome>();
+    let unsent: Record<string, Outcome> = {};
     let reportTimer: ReturnType<typeof setTimeout> | undefined;
 
-    function report(id: string, filtered: boolean) {
-      if (reported.get(id) === filtered) return;
-      reported.set(id, filtered);
-      unsent[id] = filtered;
+    function report(id: string, outcome: Outcome) {
+      if (reported.get(id) === outcome) return;
+      reported.set(id, outcome);
+      unsent[id] = outcome;
       reportTimer ??= setTimeout(() => {
         reportTimer = undefined;
         void send({ type: 'seen', tweets: unsent }).catch(() => {});
@@ -242,13 +313,20 @@ export default defineContentScript({
     );
 
     let refreshId = 0;
-    async function refresh() {
+    async function refresh(retryDelay = 1000) {
       const id = ++refreshId;
-      const state = await send<FeedState>({ type: 'state' });
-      if (id !== refreshId || ctx.isInvalid || !state?.settings) return;
+      const state = await send<FeedState | undefined>({ type: 'state' }).catch(() => undefined);
+      if (id !== refreshId || ctx.isInvalid) return;
+      if (!state?.settings) {
+        ctx.setTimeout(() => {
+          if (id === refreshId) void refresh(Math.min(retryDelay * 2, 30_000));
+        }, retryDelay);
+        return;
+      }
       const before = settings;
       settings = state.settings;
       misfires = new Set(state.misfires);
+      wrongHighlights = new Set(state.wrongHighlights);
       if (!before || before.revision !== settings.revision || before.ready !== settings.ready) {
         cancelPending();
         results.clear();
@@ -256,11 +334,9 @@ export default defineContentScript({
       } else if (!settings.enabled) {
         cancelPending();
       } else {
-        queue = queue.filter((tweet) => {
-          if (!settings.allowlist.includes(tweet.author.toLowerCase()) && !misfires.has(tweet.id)) return true;
-          requested.delete(tweet.id);
-          return false;
-        });
+        // Some queued tweets may not need a score any more. The scan below queues the others again.
+        for (const { id } of queue) requested.delete(id);
+        queue = [];
       }
       scan();
     }
@@ -283,7 +359,9 @@ export default defineContentScript({
   },
 });
 
-const send = <T = void>(message: Message): Promise<T> => browser.runtime.sendMessage(message);
+const send = async <T = void>(message: Message): Promise<T> => browser.runtime.sendMessage(message);
+
+const badgeOf = (el: HTMLElement) => el.querySelector<HTMLElement>(':scope > .unslop-badge');
 
 function button(text: string, title: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement('button');
