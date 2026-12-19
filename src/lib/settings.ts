@@ -34,6 +34,8 @@ export interface Settings {
   anthropic: { apiKey: string; model: string };
   jev: { apiKey: string; model: string };
   openai: { baseUrl: string; apiKey: string; model: string; confirmedOrigin?: string };
+  /** Send photos and video previews to the model. The on-device model gets text only. */
+  images: boolean;
 }
 
 /** A tweet is filtered when any score reaches the threshold for that filter. */
@@ -104,6 +106,7 @@ export const DEFAULT_SETTINGS: Settings = {
   anthropic: { apiKey: '', model: 'claude-haiku-5-5' },
   jev: { apiKey: '', model: 'jev-latest' },
   openai: { baseUrl: 'http://localhost:11434/v1', apiKey: '', model: '' },
+  images: true,
 };
 
 export async function getSettings(): Promise<Settings> {
@@ -164,6 +167,7 @@ export async function feedSettings(s: Settings) {
   const identity = JSON.stringify([
     s.backend,
     s.connectionId,
+    s.images,
     s.backend === 'openai' && s.openai.baseUrl,
     s.backend !== 'chrome' && s[s.backend].model,
     filters.map((f) => [f.id, f.name, f.description]),
@@ -174,6 +178,7 @@ export async function feedSettings(s: Settings) {
     mode: s.mode,
     showBar: s.showBar,
     hidePromoted: s.hidePromoted,
+    images: s.images && s.backend !== 'chrome',
     allowlist: s.allowlist,
     filters: filters.map(({ id, name, strictness, highlight = false }) => ({ id, name, strictness, highlight })),
     ready: !setupProblem(s),

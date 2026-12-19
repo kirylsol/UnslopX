@@ -262,6 +262,10 @@ $('add-highlight').onclick = () => addFilter('highlights', 'New highlight');
 
 // --- Display and allowlist ------------------------------------------------
 
+$('images').append(
+  toggle('Let the model see images', s.images, (images) => void save(() => ({ images }))),
+);
+
 $('display').append(
   toggle('Filter promoted tweets', s.hidePromoted, (hidePromoted) => void save(() => ({ hidePromoted }))),
   toggle(

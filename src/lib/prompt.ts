@@ -17,7 +17,7 @@ export function systemPrompt(all: ActiveFilter[]): string {
 - about 0.7: probably a match
 - about 0.5: could go either way
 - below 0.2: not a match, so leave it out`,
-    'Judge what the tweet means, not which words it contains. Use the quoted tweet, the image description and the tweet it replies to ("replyTo") only as context. Descriptions may be phrased as commands ("Hide tweets that…") or questions ("Do I learn something new?"); read them as a description of what to match.',
+    'Judge what the tweet means, not which words it contains. The reader sees the text, the quoted tweet and the media together, so judge them together: a short text often points at a quote, an image or a video that carries the substance. Images follow the list of tweets, each after its label. A video is one frame of it. When media is "not shown" to you or the text is cut off, do not assume that the tweet is empty or a teaser. Use the tweet it replies to ("replyTo") only as context. Descriptions may be phrased as commands ("Hide tweets that…") or questions ("Do I learn something new?"); read them as a description of what to match.',
     filters.length &&
       'For filters, score lower when you are unsure: hiding a good tweet is worse than showing a bad one.',
     highlights.length &&
@@ -33,35 +33,58 @@ export function systemPrompt(all: ActiveFilter[]): string {
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
 
-/** What the model gets to see of a tweet. */
-const tweetContent = (t: Tweet) => ({
+/** What the model gets to see of a tweet. `label` names the image data, which is sent separately. */
+const tweetContent = (t: Tweet, label: (index: number) => string) => ({
   author: `@${t.author}`,
-  text: clip(t.text, 1000),
+  text: clip(t.text, 1000) + (t.cut ? ' … (cut off, the full tweet is longer)' : ''),
   ...(t.quoted && { quoted: clip(t.quoted, 500) }),
   ...(t.imageAlt && { image: clip(t.imageAlt, 300) }),
+  ...(t.media?.length && {
+    media: t.media.map(
+      (m, i) => `${m.type}${m.quoted ? ' in the quoted tweet' : ''}: ${m.jpeg ? label(i) : 'not shown'}`,
+    ),
+  }),
   ...(t.replyTo && { replyTo: clip(t.replyTo, 300) }),
 });
 
+const imageLabel = (tweet: number, image: number) => `image ${tweet + 1}${'abcd'[image]}`;
+
 /** Tweets are numbered 1…n: shorter than real ids, and harder for small models to garble. */
 export function userPrompt(tweets: Tweet[]): string {
-  return JSON.stringify(tweets.map((t, i) => ({ id: String(i + 1), ...tweetContent(t) })));
+  return JSON.stringify(
+    tweets.map((t, i) => ({ id: String(i + 1), ...tweetContent(t, (image) => imageLabel(i, image)) })),
+  );
 }
 
+/** The images named in userPrompt(). */
+export const promptImages = (tweets: Tweet[]): { label: string; jpeg: string }[] =>
+  tweets.flatMap((t, i) => (t.media ?? []).flatMap(({ jpeg }, j) => (jpeg ? [{ label: imageLabel(i, j), jpeg }] : [])));
+
 /** Jev answers typed questions instead of following a prompt: one yes/no question ("noul") per filter. */
-export const jevRequest = (tweet: Tweet, filters: Filter[], model: string) => ({
-  model,
-  state: { tweet: tweetContent(tweet) },
-  questions: Object.fromEntries(
-    filters.map((f) => [
-      f.id,
-      {
-        type: 'noul',
-        instructions: `Does \`tweet\` clearly match "${f.name}"? Judge what it means, not which words it contains. \`replyTo\` is only context.`,
-        criteria: { true: f.description.trim(), false: 'It does not match that description, or it is unclear.' },
-      },
-    ]),
-  ),
-});
+export function jevRequest(tweet: Tweet, filters: Filter[], model: string) {
+  // Jev puts each image where its key appears in the request.
+  const keys = (tweet.media ?? []).map(() => crypto.randomUUID());
+  const assets = Object.fromEntries(
+    (tweet.media ?? []).flatMap(({ jpeg }, i) =>
+      jpeg ? [[keys[i]!, { type: 'image', format: 'jpg', data_base64: jpeg }]] : [],
+    ),
+  );
+  return {
+    model,
+    state: { tweet: tweetContent(tweet, (i) => keys[i]!) },
+    ...(Object.keys(assets).length && { assets }),
+    questions: Object.fromEntries(
+      filters.map((f) => [
+        f.id,
+        {
+          type: 'noul',
+          instructions: `Does \`tweet\` clearly match "${f.name}"? Judge what it means, not which words it contains. Judge its text, \`quoted\` tweet and \`media\` together. A video is one frame of it. Media that is not shown may still have substance. \`replyTo\` is only context.`,
+          criteria: { true: f.description.trim(), false: 'It does not match that description, or it is unclear.' },
+        },
+      ]),
+    ),
+  };
+}
 
 /** A score as a number, or null when the model sent something else. Small models sometimes quote numbers. */
 function toScore(value: unknown): number | null {

@@ -1,4 +1,14 @@
+import type { Spend } from './cost';
 import type { Connection, FeedSettings, Settings } from './settings';
+
+export interface Media {
+  type: 'image' | 'video';
+  /** Empty when X has not loaded it. */
+  url: string;
+  quoted: boolean;
+  /** Base64 JPEG, added by the background. For a video, its preview frame. */
+  jpeg?: string;
+}
 
 export interface Tweet {
   id: string;
@@ -7,6 +17,9 @@ export interface Tweet {
   text: string;
   quoted: string;
   imageAlt: string;
+  media?: Media[];
+  /** X shows only the start of the text, with a "Show more" link. */
+  cut?: boolean;
   /** On an opened tweet's page: the text of that tweet, as context for judging a reply. */
   replyTo?: string;
 }
@@ -32,6 +45,8 @@ export interface Stats {
   seen: number;
   filtered: number;
   highlighted: number;
+  /** Model → what it used today. */
+  spend: Record<string, Spend>;
 }
 
 export interface FeedState {

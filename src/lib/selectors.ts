@@ -5,7 +5,8 @@
  *  - classic: <article data-testid="tweet"> with data-testid hooks inside
  *  - new:     <div role="article" data-href="/user/status/123"> with ids like "_r_1_-text" inside
  */
-import type { Tweet } from './types';
+import { mediaUrl } from './media';
+import type { Media, Tweet } from './types';
 
 const CLASSIC = 'article[data-testid="tweet"]';
 const NEW = '[role="article"][data-href*="/status/"]';
@@ -67,6 +68,13 @@ function extractClassic(el: HTMLElement): Tweet | null {
     text: textIsQuoted ? '' : textOf(text),
     quoted: (textIsQuoted ? [text, ...quoted] : quoted).map(textOf).join('\n'),
     imageAlt: altTexts(el.querySelectorAll('[data-testid="tweetPhoto"] img[alt]')),
+    media: mediaOf(
+      el,
+      [...el.querySelectorAll('[data-testid="tweetPhoto"], [data-testid="videoPlayer"]')].filter(
+        (slot) => !slot.parentElement?.closest('[data-testid="tweetPhoto"]'),
+      ),
+    ),
+    cut: [...el.querySelectorAll('[data-testid="tweet-text-show-more-link"]')].some((n) => !isQuoted(el, n)),
   };
 }
 
@@ -82,7 +90,39 @@ function extractNew(el: HTMLElement): Tweet | null {
       .map(textOf)
       .join('\n'),
     imageAlt: altTexts(el.querySelectorAll('[id$="-attachments"] img[alt]')),
+    media: mediaOf(
+      el,
+      [...el.querySelectorAll('[id$="-attachments"] img, [id$="-attachments"] video')].filter((n) => sourceOf(n)),
+    ),
   };
+}
+
+const isQuoted = (el: Element, node: Element): boolean => {
+  const quote = node.closest('div[role="link"]');
+  return !!quote && quote !== el && el.contains(quote);
+};
+
+/** The photo, or the preview frame of a video. */
+function sourceOf(slot: Element): string | null {
+  const candidates = slot.matches('img, video') ? [slot] : [...slot.querySelectorAll('video[poster], img[src]')];
+  for (const n of candidates) {
+    const url = mediaUrl(n.getAttribute('poster') ?? n.getAttribute('src'));
+    if (url) return url;
+  }
+  return null;
+}
+
+/** The tweet's own media first, then the quoted tweet's. X allows four per tweet, and four is enough to judge. */
+function mediaOf(el: Element, slots: Element[]): Media[] {
+  const media = slots.map((slot): Media => {
+    const url = sourceOf(slot) ?? '';
+    const video = slot.matches('video, [data-testid="videoPlayer"]') || !!slot.querySelector('video') || /_thumb\//.test(url);
+    return { type: video ? 'video' : 'image', url, quoted: isQuoted(el, slot) };
+  });
+  return media
+    .filter((m, i) => !m.url || media.findIndex((other) => other.url === m.url) === i)
+    .sort((a, b) => Number(a.quoted) - Number(b.quoted))
+    .slice(0, 4);
 }
 
 const statusId = (href?: string | null): string | null => href?.match(/\/status\/(\d+)/)?.[1] ?? null;

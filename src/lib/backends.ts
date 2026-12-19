@@ -1,15 +1,37 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { costOf } from './cost';
 import { endpoint } from './endpoint';
 import { isTransient, ProviderError } from './retry';
-import { jevRequest, parseScores, replySchema, systemPrompt, userPrompt } from './prompt';
+import { hasImages, withoutImages } from './media';
+import { jevRequest, parseScores, promptImages, replySchema, systemPrompt, userPrompt } from './prompt';
 import type { ActiveFilter, Settings } from './settings';
+import { recordSpend } from './stats';
 import type { Scores, Tweet } from './types';
 
 type Backend = (tweets: Tweet[], filters: ActiveFilter[], s: Settings) => Promise<Record<string, Scores>>;
 
 export const score: Backend = (tweets, filters, s) => BACKENDS[s.backend](tweets, filters, s);
 
-const anthropic: Backend = async (tweets, filters, s) => {
+/** Tries again with text only if the provider rejects the images, for example because the model can't see. */
+async function imagesOptional<T>(
+  tweets: Tweet[],
+  send: (tweets: Tweet[]) => Promise<T>,
+  rejected = [400, 413, 415, 422],
+  onRejected = () => {},
+): Promise<T> {
+  try {
+    return await send(tweets);
+  } catch (e) {
+    if (!hasImages(tweets) || !(e instanceof ProviderError) || !rejected.includes(e.status)) throw e;
+    const result = await send(withoutImages(tweets));
+    onRejected();
+    return result;
+  }
+}
+
+const anthropic: Backend = (all, filters, s) => imagesOptional(all, (tweets) => askAnthropic(tweets, filters, s));
+
+const askAnthropic: Backend = async (tweets, filters, s) => {
   const client = new Anthropic({
     apiKey: s.anthropic.apiKey,
     // The user supplies the key in a trusted extension page.
@@ -24,7 +46,18 @@ const anthropic: Backend = async (tweets, filters, s) => {
       model,
       max_tokens: 4000,
       system: [{ type: 'text', text: systemPrompt(filters), cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: userPrompt(tweets) }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userPrompt(tweets) },
+            ...promptImages(tweets).flatMap(({ label, jpeg }) => [
+              { type: 'text' as const, text: `${label}:` },
+              { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: jpeg } },
+            ]),
+          ],
+        },
+      ],
       // Keeps thinking short. The 4.5 models reject this setting.
       ...(!model.includes('-4-5') && { output_config: { effort: 'low' as const } }),
     })
@@ -33,6 +66,17 @@ const anthropic: Backend = async (tweets, filters, s) => {
         throw new ProviderError(`${error.status} from Anthropic. Check your model, key and quota.`, error.status);
       throw error;
     });
+  // Counted before the reply is checked, because unusable replies cost money too.
+  if (res.usage) {
+    const usage = {
+      input: res.usage.input_tokens,
+      output: res.usage.output_tokens,
+      cacheRead: res.usage.cache_read_input_tokens ?? 0,
+      cacheWrite: res.usage.cache_creation_input_tokens ?? 0,
+    };
+    const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+    void recordSpend(model, costOf(model, usage), tokens);
+  }
   if (res.stop_reason === 'refusal') throw new Error('The model declined to score these tweets.');
   const reply = res.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
   return parseScores(reply, tweets, filters);
@@ -52,30 +96,44 @@ function throwFailures(scores: Record<string, Scores>, reasons: unknown[]) {
   if (reasons.length) throw new PartialFailure(scores, reasons.find((r) => !isTransient(r)) ?? reasons[0]);
 }
 
+async function askJev(tweet: Tweet, filters: ActiveFilter[], s: Settings): Promise<Scores> {
+  const res = await fetch('https://api.typesafe.ai/v1/systemone', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${s.jev.apiKey}`,
+      // Jev calls images experimental and needs this to turn them on.
+      ...(hasImages([tweet]) && { 'TypeSafe-Danger-Zone-Images': 'true' }),
+    },
+    body: JSON.stringify(jevRequest(tweet, filters, s.jev.model)),
+    redirect: 'error',
+    signal: AbortSignal.timeout(25_000),
+  }).catch(() => {
+    throw new ProviderError('Could not reach Jev.', 503);
+  });
+  if (!res.ok) throw new ProviderError(`${res.status} from Jev`, res.status);
+  const { answers, usage } = (await res.json()) as {
+    answers: Record<string, { noul?: number }>;
+    usage?: { input_tokens?: number };
+  };
+  const input = usage?.input_tokens ?? 0; // Output is free.
+  if (input) void recordSpend('Jev', costOf(s.jev.model, { input, output: 0 }), input);
+  return Object.fromEntries(
+    filters.map((f) => {
+      const value = answers?.[f.id]?.noul;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+        throw new Error('Jev returned an incomplete or invalid answer.');
+      return [f.id, value];
+    }),
+  );
+}
+
 /** Jev by TypeSafe, a small decision model. It scores one tweet per request, so a batch runs in parallel. */
 const jev: Backend = async (tweets, filters, s) => {
   const out: Record<string, Scores> = {};
   const results = await Promise.allSettled(
     tweets.map(async (tweet) => {
-      const res = await fetch('https://api.typesafe.ai/v1/systemone', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.jev.apiKey}` },
-        body: JSON.stringify(jevRequest(tweet, filters, s.jev.model)),
-        redirect: 'error',
-        signal: AbortSignal.timeout(25_000),
-      }).catch(() => {
-        throw new ProviderError('Could not reach Jev.', 503);
-      });
-      if (!res.ok) throw new ProviderError(`${res.status} from Jev`, res.status);
-      const { answers } = (await res.json()) as { answers: Record<string, { noul?: number }> };
-      out[tweet.id] = Object.fromEntries(
-        filters.map((f) => {
-          const value = answers?.[f.id]?.noul;
-          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
-            throw new Error('Jev returned an incomplete or invalid answer.');
-          return [f.id, value];
-        }),
-      );
+      out[tweet.id] = await imagesOptional([tweet], ([t]) => askJev(t!, filters, s));
     }),
   );
   throwFailures(
@@ -86,7 +144,21 @@ const jev: Backend = async (tweets, filters, s) => {
 };
 
 /** Any OpenAI-compatible endpoint: OpenAI, OpenRouter, Ollama, LM Studio… */
-const openai: Backend = async (tweets, filters, s) => {
+const openai: Backend = (all, filters, s) => {
+  const key = `${s.openai.baseUrl} ${s.openai.model}`;
+  // Servers report a model that can't see in different ways, so this accepts more errors.
+  return imagesOptional(
+    textOnly.has(key) ? withoutImages(all) : all,
+    (tweets) => askOpenai(tweets, filters, s),
+    [400, 404, 413, 415, 422, 500, 501],
+    () => textOnly.add(key),
+  );
+};
+
+/** Models that rejected images, so we don't send them again until Chrome restarts the background worker. */
+const textOnly = new Set<string>();
+
+const askOpenai: Backend = async (tweets, filters, s) => {
   const { baseUrl, apiKey, model } = s.openai;
   const url = endpoint(baseUrl);
   if (url.origin !== s.openai.confirmedOrigin) throw new Error('Reconnect this endpoint in settings.');
@@ -100,7 +172,19 @@ const openai: Backend = async (tweets, filters, s) => {
       model,
       messages: [
         { role: 'system', content: systemPrompt(filters) },
-        { role: 'user', content: userPrompt(tweets) },
+        {
+          role: 'user',
+          // Plain text when there are no images, because some servers accept nothing else.
+          content: hasImages(tweets)
+            ? [
+                { type: 'text', text: userPrompt(tweets) },
+                ...promptImages(tweets).flatMap(({ label, jpeg }) => [
+                  { type: 'text', text: `${label}:` },
+                  { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${jpeg}` } },
+                ]),
+              ]
+            : userPrompt(tweets),
+        },
       ],
     }),
     redirect: 'error',
@@ -117,6 +201,11 @@ const openai: Backend = async (tweets, filters, s) => {
     throw new ProviderError(`${res.status} from ${url.host}.${hint}`, res.status);
   }
   const data = await res.json();
+  // OpenRouter reports the cost in dollars. Other services report only tokens, and local models are free.
+  const { cost, total_tokens: tokens = 0 } = (data.usage ?? {}) as { cost?: number; total_tokens?: number };
+  const usd = typeof cost === 'number' && Number.isFinite(cost) ? cost : undefined;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+  if (usd !== undefined || (tokens && !local)) void recordSpend(model, usd, tokens);
   return parseScores(data.choices?.[0]?.message?.content ?? '', tweets, filters);
 };
 

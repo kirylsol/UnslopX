@@ -3,6 +3,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { PartialFailure, score } from '@/lib/backends';
 import { pruneCache, readCache, writeCache } from '@/lib/cache';
 import { endpointPermission } from '@/lib/endpoint';
+import { attachImages, withoutImages } from '@/lib/media';
 import { isTransient } from '@/lib/retry';
 import {
   activeFilters,
@@ -105,7 +106,8 @@ async function scoreTweets(tweets: Tweet[], revision: string): Promise<ScoreResp
   if (!missing.length) return { scores };
 
   try {
-    const fresh = await score(missing, filters, latest);
+    const send = latest.images && latest.backend !== 'chrome' ? await attachImages(missing) : withoutImages(missing);
+    const fresh = await score(send, filters, latest);
     const count = Object.keys(fresh).length;
     if (!count) throw new Error('The model returned no scores. Check the model and retry in settings.');
     await remember(fresh);

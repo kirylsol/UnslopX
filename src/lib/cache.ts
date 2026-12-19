@@ -42,7 +42,8 @@ const done = <T>(req: IDBRequest<T>): Promise<T> =>
 
 export function cacheKey(f: Filter, s: Settings): string {
   return JSON.stringify([
-    2, // Raise this to drop old scores. Version 1 could store unreadable scores as 0.
+    3, // Raise this to drop old scores. Version 2 was scored without images.
+    s.images,
     s.backend,
     s.backend === 'openai' ? s.openai.baseUrl.replace(/\/+$/, '') : null,
     s.backend === 'chrome' ? null : s[s.backend].model,

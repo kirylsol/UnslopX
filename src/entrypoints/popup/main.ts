@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { spendText } from '@/lib/cost';
 import { $, toggle } from '@/lib/dom';
 import { getSettings, setupProblem, type Filter, type Mode } from '@/lib/settings';
 import { getStats } from '@/lib/stats';
@@ -43,11 +44,22 @@ async function renderStatus() {
   $('problem').hidden = !problem;
   $('problem').textContent = problem ?? '';
 
-  const { seen, filtered, highlighted } = await getStats();
+  const { seen, filtered, highlighted, spend } = await getStats();
   const counts = [s.mode !== 'off' && `Filtered ${filtered}`, s.highlight && `Highlighted ${highlighted}`];
   $('stats').textContent = counts.some(Boolean)
     ? `${counts.filter(Boolean).join(' · ')} of ${seen} today`
     : `${seen} tweets today`;
+
+  // A paid model is listed before its first request, so the cost is easy to find.
+  const paid = s.backend === 'jev' ? 'Jev' : s.backend === 'anthropic' ? s.anthropic.model : undefined;
+  const models = { ...(paid && !setupProblem(s) && { [paid]: { usd: 0, unpriced: 0 } }), ...spend };
+  $('cost').replaceChildren(
+    ...Object.entries(models).map(([name, used]) => {
+      const line = document.createElement('div');
+      line.textContent = spendText(name, used);
+      return line;
+    }),
+  );
 }
 
 $('options').onclick = () => void browser.runtime.openOptionsPage();

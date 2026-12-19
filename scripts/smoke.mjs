@@ -28,8 +28,11 @@ const handle = async (req, res) => {
   await new Promise((r) => setTimeout(r, delay));
   if (failing) return res.writeHead(500, headers).end('model crashed');
   const { messages } = JSON.parse(body);
-  const tweets = JSON.parse(messages[1].content);
-  requests.push({ system: messages[0].content, tweets });
+  const { content } = messages[1];
+  const parts = typeof content === 'string' ? [{ text: content }] : content;
+  const tweets = JSON.parse(parts[0].text);
+  const images = parts.flatMap((p) => (p.image_url ? [p.image_url.url] : []));
+  requests.push({ system: messages[0].content, tweets, images });
   const scoreOf = (text) => ({
     ...(/Agree\?/.test(text) && { slop: 0.91 }),
     ...(/doomed/.test(text) && { doom: 0.7 }),
@@ -41,7 +44,8 @@ const handle = async (req, res) => {
     tweets.map((t) => [t.id, Object.fromEntries(Object.entries(scoreOf(t.text)).filter(asked))]),
   );
   res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(empty ? {} : scores) } }] }));
+  const usage = { total_tokens: 1000, cost: 0.25 };
+  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(empty ? {} : scores) } }], usage }));
 };
 const server = createServer(handle);
 const other = createServer(handle);
@@ -75,6 +79,18 @@ try {
     }, granted);
   await allowLocalServer(true);
 
+  // Invented images in place of X's image server. One of them is missing.
+  await worker.evaluate(() => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (!String(url).startsWith('https://pbs.twimg.com/')) return realFetch(url, init);
+      if (String(url).includes('second')) return new Response(null, { status: 404 });
+      const canvas = new OffscreenCanvas(2000, 100);
+      canvas.getContext('2d').fillRect(0, 0, 2000, 100);
+      return new Response(await canvas.convertToBlob({ type: 'image/png' }));
+    };
+  });
+
   const setSettings = (patch) =>
     worker.evaluate(async (patch) => {
       const { settings } = await chrome.storage.local.get('settings');
@@ -99,7 +115,7 @@ try {
     await page.setViewport({ width: 800, height: 960, deviceScaleFactor: 2 });
     await page.setRequestInterception(true);
     page.on('request', (r) =>
-      r.url().startsWith('https://x.com/') ? r.respond({ contentType: 'text/html', body: r.url().includes('/status/') ? thread : fixture }) : r.continue(),
+      r.url().startsWith('https://pbs.twimg.com/') ? r.respond({ status: 404 }) : r.url().startsWith('https://x.com/') ? r.respond({ contentType: 'text/html', body: r.url().includes('/status/') ? thread : fixture }) : r.continue(),
     );
     await page.goto(`https://x.com${pathname}`);
     return page;
@@ -152,6 +168,20 @@ try {
     );
     assert.equal(await page.$eval('#classic-bait .unslop-badge button', (b) => b.textContent), 'Slop · 0.91');
     await shot(page, 'dim');
+  });
+
+  await step('the model sees images in quoted tweets, resized, and knows about one that failed to load', async () => {
+    const [{ tweets, images }] = requests;
+    assert.deepEqual(tweets[1].media, ['image in the quoted tweet: image 2a', 'image in the quoted tweet: not shown']);
+    assert.deepEqual(tweets[3].media, ['image in the quoted tweet: image 4a']);
+    assert.equal(images.length, 2);
+    const size = await page.evaluate(async (src) => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      return [img.naturalWidth, img.naturalHeight];
+    }, images[0]);
+    assert.deepEqual(size, [1000, 280]); // From 2000 × 100, scaled down and padded to the minimum height.
   });
 
   await step('strictness applies without calling the model again', async () => {
@@ -267,6 +297,9 @@ try {
     await shot(popup, 'popup');
     // 7 tweets: five in the fixture have an id, plus the two swapped in above.
     await until(async () => (await popup.$eval('#stats', (p) => p.textContent)) === 'Filtered 3 of 7 today');
+    // Every answered request so far, at the cost the fake server reports.
+    const cost = `fake: about $${(requests.length * 0.25).toFixed(2)} today`;
+    await until(async () => (await popup.$eval('#cost', (el) => el.textContent)) === cost);
     await popup.click('#master input');
     await popup.close();
   });
@@ -386,6 +419,40 @@ try {
     await setSettings({ allowlist: [] });
     await page.bringToFront();
     await expectLooks(page, { 'classic-bait': 'bar', 'new-doom': '', 'new-quote': 'bar', ...ads('bar') });
+  });
+
+  await step('waits for a photo that X adds after the tweet, and can leave images out', async () => {
+    await page.bringToFront();
+    await pause(600);
+    const swap = (id, photo) =>
+      page.$eval(
+        '#classic-quote',
+        async (el, id, photo) => {
+          el.querySelector('.quote').remove();
+          el.querySelector('time').closest('a').href = `/alice/status/${id}`;
+          el.insertAdjacentHTML('beforeend', '<div class="quote"><div data-testid="tweetPhoto"></div></div>');
+          await new Promise((r) => setTimeout(r, 700));
+          el.querySelector('[data-testid="tweetPhoto"]').innerHTML = `<img src="${photo}">`;
+        },
+        id,
+        photo,
+      );
+    const photo = 'https://pbs.twimg.com/media/late?format=jpg&name=small';
+    const original = await page.$eval('#classic-quote', (el) => el.innerHTML);
+    let before = requests.length;
+    await swap(3500, photo);
+    await until(() => requests.length > before);
+    assert.deepEqual(requests.at(-1).tweets[0].media, ['image: image 1a']);
+    assert.equal(requests.at(-1).images.length, 1);
+
+    await setSettings({ images: false });
+    await until(() => requests.length > before + 1); // Scored again without images.
+    await pause(600);
+    assert(requests.slice(before + 1).every((r) => r.images.length === 0));
+    assert(requests.at(-1).tweets.some((t) => t.media?.[0] === 'image: not shown'));
+    await setSettings({ images: true });
+    await page.$eval('#classic-quote', (el, html) => (el.innerHTML = html), original);
+    await pause(600);
   });
 
   await step('scores are used even when the cache cannot be read or written', async () => {

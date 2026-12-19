@@ -19,6 +19,8 @@ const BATCH_SIZE = 10;
 const BATCH_DELAY = 300;
 /** Never keep a tweet blurred longer than this, even if the model is slow. */
 const MAX_BLUR = 8_000;
+/** X often adds photos about a second after the tweet. Score without them after this long. */
+const MEDIA_WAIT = 1_500;
 
 type Match = { state: 'filtered' | 'highlighted'; filter: string; score: number | null };
 type Verdict =
@@ -37,6 +39,7 @@ export default defineContentScript({
 
     const results = new Map<string, Scores>();
     const requested = new Map<string, number>(); // id → when it was queued
+    const mediaSince = new Map<string, number>(); // id → when we started waiting for its photos
     const retryAt = new Map<string, { at: number; attempts: number }>();
     const revealed = new Set<string>();
     let queue: Tweet[] = [];
@@ -88,7 +91,8 @@ export default defineContentScript({
 
       const clean: Verdict = { state: 'clean', uncounted: inThread };
       const filters = settings.filters.filter((f) => (f.highlight ? canHighlight : canFilter));
-      if (!tweet || !(tweet.text || tweet.quoted || tweet.imageAlt) || !filters.length || !settings.ready) return clean;
+      const empty = !tweet || !(tweet.text || tweet.quoted || tweet.imageAlt || tweet.media?.length);
+      if (empty || !filters.length || !settings.ready) return clean;
 
       const scores = results.get(tweet.id);
       if (!scores) {
@@ -109,8 +113,21 @@ export default defineContentScript({
     // --- Scoring ----------------------------------------------------------
 
     function enqueue(tweet: Tweet) {
-      if (requested.has(tweet.id) || (retryAt.get(tweet.id)?.at ?? 0) > Date.now()) return;
-      requested.set(tweet.id, Date.now());
+      if ((retryAt.get(tweet.id)?.at ?? 0) > Date.now()) return;
+      const queued = queue.findIndex((t) => t.id === tweet.id);
+      if (queued >= 0) queue[queued] = tweet; // X may have added more of it since.
+      if (queued >= 0 || (requested.has(tweet.id) && !mediaSince.has(tweet.id))) return;
+
+      if (!requested.has(tweet.id)) requested.set(tweet.id, Date.now());
+      if (settings.images && tweet.media?.some((m) => !m.url)) {
+        const since = mediaSince.get(tweet.id);
+        if (since === undefined) {
+          mediaSince.set(tweet.id, Date.now());
+          ctx.setTimeout(scheduleScan, MEDIA_WAIT + 50);
+        }
+        if (Date.now() - (since ?? Date.now()) < MEDIA_WAIT) return;
+      }
+      mediaSince.delete(tweet.id);
       queue.push(tweet);
       if (queue.length >= BATCH_SIZE) void flush();
       else flushTimer ??= setTimeout(flush, BATCH_DELAY);
@@ -122,6 +139,7 @@ export default defineContentScript({
       clearTimeout(flushTimer);
       flushTimer = undefined;
       queue = [];
+      mediaSince.clear();
       requested.clear();
     }
 

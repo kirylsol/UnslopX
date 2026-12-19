@@ -11,6 +11,7 @@ If you think a key was exposed, revoke it at your provider immediately, review i
 ## Privacy boundaries
 
 - Feed scripts receive display settings, active filter and highlight names and strictness, allowed handles, and IDs of posts marked Wrong. Chrome local extension storage is restricted to trusted extension contexts.
+- The extension worker downloads tweet images only from `https://pbs.twimg.com`, without cookies, and sends them only to the selected provider.
 - The extension worker sends scoring requests. Remote endpoints must use HTTPS. HTTP is allowed only on loopback.
 - A connection test sends the active filters and an invented tweet to the selected provider. Switching providers takes effect only after the test succeeds.
 - Turning Unslop off discards queued feed requests. Requests already sent to a provider cannot be recalled.
